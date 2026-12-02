@@ -233,9 +233,6 @@ def show_all_user(request: Request, db: Session = Depends(get_db)) -> dict:
             db_editor.append(user)
         elif user.role == Role.NORMAL:
             normal_user.append(user)
-    # 在學驗證不影響角色，使用者同時也會出現在原本的角色清單
-    pending = pending_enrollments(db)
-    users_by_id = {user.user_id: user for user in all_user}
     # 停權（手動或期限到期）的帳號是軟刪除，另外查，放回原本角色的清單
     suspended = db.query(Account).filter(
         Account.is_delete == True,
@@ -252,11 +249,26 @@ def show_all_user(request: Request, db: Session = Depends(get_db)) -> dict:
         admin=[serialize_admin_user(a) for a in admin] + suspended_by_role[Role.ADMIN],
         db_editor=[serialize_admin_user(de) for de in db_editor] + suspended_by_role[Role.DB_EDITOR],
         normal_user=[serialize_admin_user(nu) for nu in normal_user] + suspended_by_role[Role.NORMAL],
-        enrollment_pending_user=[
-            {**serialize_admin_user(users_by_id[user_id]), "submitted_at": verification.create_time}
-            for user_id, verification in pending.items()
-            if user_id in users_by_id
-        ],
+    )
+
+
+@router.get("/pending_enrollments", response_model=APIResponse, response_model_exclude_none=True)
+def show_pending_enrollments(request: Request, db: Session = Depends(get_db)) -> dict:
+    """在學驗證：等待審核的在學證明，最早上傳的排前面"""
+    require_admin(request, db)
+    pending = pending_enrollments(db)
+    users = db.query(Account).filter(Account.user_id.in_(pending.keys()), Account.is_delete == False).all() if pending else []
+    rows = [
+        {**serialize_admin_user(user), "submitted_at": pending[user.user_id].create_time}
+        for user in users
+    ]
+    rows.sort(key=lambda row: row["submitted_at"])
+
+    return APIResponse(
+        status_code="00000",
+        message="success",
+        response_datetime=datetime.now(),
+        users=rows,
     )
 
 
