@@ -211,8 +211,11 @@ class AdminProjectListItem(BaseModel):
     published_at: Optional[datetime] = None
     creator_name: Optional[str] = None
     group_title: Optional[str] = None
-    # 取代整包 forms，只為了顯示「已發布／草稿」
-    has_published_form: bool = False
+
+
+class OrganizationOption(BaseModel):
+    value: str
+    count: int
 
 
 class AdminProjectPage(BaseModel):
@@ -224,6 +227,8 @@ class AdminProjectPage(BaseModel):
     scope_counts: dict[str, int]
     # 目前 scope 底下各狀態的數量：{"all": n, "not_started": n, ...}
     phase_counts: dict[str, int]
+    # 所屬單位下拉選單，專案數多的排前面
+    organizations: list[OrganizationOption]
 
 
 class OutcomeValuationInput(BaseModel):
