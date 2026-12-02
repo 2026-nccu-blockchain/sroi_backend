@@ -28,6 +28,7 @@ from app.api.services.enrollment import (
 )
 from app.api.services.enrollment_files import enrollment_file_path, remove_enrollment_files
 from app.api.services.email import send_external_invitation_email
+from app.api.services.group_leaders import leaders_by_group
 from app.api.services.external_accounts import (
     INVITE_LINK_DAYS,
     account_extra,
@@ -312,6 +313,8 @@ def show_all_groups(request: Request, db: Session = Depends(get_db)) -> dict:
         raise APIException(400, "10008", "permission denied")    
     # 一次載入建立者，避免每個群組各查一次
     all_groups = db.query(Group).options(selectinload(Group.creator)).filter(Group.is_delete == False).all()
+    # 列表要顯示組長、也要能用組長名稱搜尋；一次查完，不用每個群組各查一次
+    leaders = leaders_by_group(db, [group.group_id for group in all_groups])
     agree_groups = []
     in_progress_groups = []
     disagree_groups = []
@@ -340,6 +343,7 @@ def show_all_groups(request: Request, db: Session = Depends(get_db)) -> dict:
                 "desc": ag.desc,
                 "begin": ag.begin,
                 "end": ag.end,
+                "leaders": leaders.get(ag.group_id, []),
                 "creator": creator_of(ag)
             }
             for ag in agree_groups
@@ -351,6 +355,7 @@ def show_all_groups(request: Request, db: Session = Depends(get_db)) -> dict:
                 "desc": ipg.desc,
                 "begin": ipg.begin,
                 "end": ipg.end,
+                "leaders": leaders.get(ipg.group_id, []),
                 "creator": creator_of(ipg)
             }
             for ipg in in_progress_groups
@@ -362,6 +367,7 @@ def show_all_groups(request: Request, db: Session = Depends(get_db)) -> dict:
                 "desc": dg.desc,
                 "begin": dg.begin,
                 "end": dg.end,
+                "leaders": leaders.get(dg.group_id, []),
                 "reason": dg.reason,
                 "creator": creator_of(dg)
             }
