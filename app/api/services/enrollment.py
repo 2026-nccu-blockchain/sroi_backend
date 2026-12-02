@@ -31,6 +31,8 @@ DELETE_REASON_ENROLLMENT = "enrollment_expired"
 DELETE_REASON_SUSPENDED = "suspended"
 # 這些原因被刪除的帳號，email 前綴不能再登入或註冊
 DISABLED_REASONS = (DELETE_REASON_ENROLLMENT, DELETE_REASON_SUSPENDED)
+# 管理員刪除：帳號移除，但跟停權不同，之後可以用相同的 email 重新註冊
+DELETE_REASON_DELETED = "deleted"
 MAINTENANCE_INTERVAL_SECONDS = 60 * 60
 
 # 狀態

@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
-from app.models.model import Role, GroupRole, GroupStatus, Account, EnrollmentStatus, EnrollmentVerification, ExternalInvitation, Group, GroupAccount
+from app.models.model import Role, GroupRole, GroupStatus, Account, EnrollmentStatus, EnrollmentVerification, ExternalInvitation, Group, GroupAccount, EMAIL_DOMAIN
 from app.core.exceptions import APIException
 from app.schemas.common import APIResponse
 from datetime import datetime, timedelta
@@ -15,7 +15,7 @@ from app.schemas.admin import (
     RejectEnrollmentRequest,
     UnconfirmGroupRequest
 )
-from app.api.services.enrollment import DELETE_REASON_SUSPENDED, serialize_enrollment, soft_delete_account
+from app.api.services.enrollment import DELETE_REASON_DELETED, DELETE_REASON_SUSPENDED, serialize_enrollment, soft_delete_account
 from app.api.services.enrollment_files import enrollment_file_path
 from app.api.services.email import send_external_invitation_email
 from app.api.services.external_accounts import (
@@ -187,16 +187,27 @@ def unconfirm_group(request: Request, GroupId: str, data: UnconfirmGroupRequest,
     )
 
 
+USER_STATUS_ACTIVE = "active"
+USER_STATUS_SUSPENDED = "suspended"
+
+
+def serialize_admin_user(user: Account, status: str = USER_STATUS_ACTIVE) -> dict:
+    """所有使用者列表的一列：姓名、編號、單位、email、狀態"""
+    return {
+        "user_id": user.user_id,
+        "campus_id": user.campus_id,
+        "name": user.name,
+        # 政大帳號只存前綴，補上網域
+        "email": user.email if "@" in user.email else user.email + EMAIL_DOMAIN,
+        "account_type": user.account_type,
+        "organization": user.organization,
+        "status": status,
+    }
+
+
 @router.get("/all_user", response_model=APIResponse, response_model_exclude_none=True)
 def show_all_user(request: Request, db: Session = Depends(get_db)) -> dict:
-    verify_token(request)
-    payload = return_payload(request)
-    admin_id = payload["user_id"]
-    admin = db.query(Account).filter(Account.user_id == admin_id, Account.is_delete == False).first()
-    if admin is None:
-        raise APIException(404, "10001", "user not found")
-    if admin.role != Role.ADMIN:
-        raise APIException(400, "10008", "permission denied")
+    require_admin(request, db)
     all_user = db.query(Account).filter(Account.is_delete == False).all()
     admin = []
     db_editor = []
@@ -211,48 +222,22 @@ def show_all_user(request: Request, db: Session = Depends(get_db)) -> dict:
     # 在學驗證不影響角色，使用者同時也會出現在原本的角色清單
     pending = pending_enrollments(db)
     users_by_id = {user.user_id: user for user in all_user}
+    # 停權的帳號是軟刪除，另外查；只有一般使用者能被停權，所以放在一般使用者清單
+    suspended = db.query(Account).filter(
+        Account.is_delete == True,
+        Account.delete_reason == DELETE_REASON_SUSPENDED,
+    ).all()
 
     return APIResponse(
         status_code="00000",
         message="success",
         response_datetime=datetime.now(),
-        admin=[
-            {
-                "user_id": a.user_id,
-                "campus_id": a.campus_id,
-                "name": a.name,
-                "account_type": a.account_type,
-                "organization": a.organization
-            }
-            for a in admin
-        ],
-        db_editor=[
-            {
-                "user_id": de.user_id,
-                "campus_id": de.campus_id,
-                "name": de.name,
-                "account_type": de.account_type,
-                "organization": de.organization
-            }
-            for de in db_editor
-        ],
-        normal_user=[
-            {
-                "user_id": nu.user_id,
-                "campus_id": nu.campus_id,
-                "name": nu.name,
-                "account_type": nu.account_type,
-                "organization": nu.organization
-            }
-            for nu in normal_user
-        ],
+        admin=[serialize_admin_user(a) for a in admin],
+        db_editor=[serialize_admin_user(de) for de in db_editor],
+        normal_user=[serialize_admin_user(nu) for nu in normal_user]
+        + [serialize_admin_user(s, USER_STATUS_SUSPENDED) for s in suspended],
         enrollment_pending_user=[
-            {
-                "user_id": user_id,
-                "campus_id": users_by_id[user_id].campus_id,
-                "name": users_by_id[user_id].name,
-                "submitted_at": verification.create_time
-            }
+            {**serialize_admin_user(users_by_id[user_id]), "submitted_at": verification.create_time}
             for user_id, verification in pending.items()
             if user_id in users_by_id
         ],
@@ -498,6 +483,53 @@ def suspend_user(request: Request, UserId: str, db: Session = Depends(get_db)) -
     if user.role != Role.NORMAL:
         raise APIException(400, "10036", "demote before suspending")
     soft_delete_account(db, user, DELETE_REASON_SUSPENDED)
+    db.commit()
+
+    return APIResponse(
+        status_code="00000",
+        message="success",
+        response_datetime=datetime.now(),
+    )
+
+
+@router.post("/unsuspend_user/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
+def unsuspend_user(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
+    """解除停權：帳號恢復成一般使用者，可以再登入；停權時退出的群組不會自動加回"""
+    require_admin(request, db)
+    user = db.query(Account).filter(
+        Account.user_id == UserId,
+        Account.is_delete == True,
+        Account.delete_reason == DELETE_REASON_SUSPENDED,
+    ).first()
+    if user is None:
+        raise APIException(404, "10001", "user not found")
+    # 同一個 email 已經有使用中的帳號（例如停權後被刪除再重新註冊）就不能恢復
+    if db.query(Account).filter(Account.email == user.email, Account.is_delete == False).first() is not None:
+        raise APIException(400, "10006", "register duplicate")
+    user.is_delete = False
+    user.delete_reason = None
+    db.commit()
+
+    return APIResponse(
+        status_code="00000",
+        message="success",
+        response_datetime=datetime.now(),
+    )
+
+
+@router.delete("/delete_user/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
+def delete_user(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
+    """刪除：帳號軟刪除並退出所有群組；跟停權不同，之後可以用相同的 email 重新註冊"""
+    admin = require_admin(request, db)
+    if UserId == admin.user_id:
+        raise APIException(400, "10015", "can't change own permissions")
+    user = db.query(Account).filter(Account.user_id == UserId, Account.is_delete == False).first()
+    if user is None:
+        raise APIException(404, "10001", "user not found")
+    # 跟停權一樣，管理員、資料庫編輯者要先移除權限
+    if user.role != Role.NORMAL:
+        raise APIException(400, "10036", "demote before deleting")
+    soft_delete_account(db, user, DELETE_REASON_DELETED)
     db.commit()
 
     return APIResponse(
