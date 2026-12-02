@@ -16,7 +16,7 @@ from app.schemas.admin import (
     UnconfirmGroupRequest
 )
 from app.api.services.enrollment import DELETE_REASON_DELETED, DELETE_REASON_SUSPENDED, serialize_enrollment, soft_delete_account
-from app.api.services.enrollment_files import enrollment_file_path
+from app.api.services.enrollment_files import enrollment_file_path, remove_enrollment_files
 from app.api.services.email import send_external_invitation_email
 from app.api.services.external_accounts import (
     INVITE_LINK_DAYS,
@@ -517,9 +517,34 @@ def unsuspend_user(request: Request, UserId: str, db: Session = Depends(get_db))
     )
 
 
+DELETED_USER_NAME = "已刪除的使用者"
+
+
+def anonymize_account(db: Session, user: Account) -> list[str]:
+    """刪除後去識別化：清掉姓名、編號、email、所屬單位與在學證明。不 commit，由呼叫端決定。
+    回傳要刪除的在學證明檔名，等 commit 成功後再刪檔案，避免 rollback 後資料還在、檔案卻不見"""
+    user.name = DELETED_USER_NAME
+    user.campus_id = None
+    # email 不能是 null；用含 # 的值，不會跟任何真實帳號重複，也不能用來登入
+    user.email = f"deleted#{user.user_id}"
+    user.organization = None
+    # 校外人士的邀請紀錄也存著 email 和所屬單位
+    db.query(ExternalInvitation).filter(ExternalInvitation.accepted_user_id == user.user_id).update(
+        {ExternalInvitation.email: user.email, ExternalInvitation.organization: ""},
+        synchronize_session=False,
+    )
+    # 在學證明（含已作廢的）全部作廢，原始檔名可能含姓名或學號，一併清掉
+    verifications = db.query(EnrollmentVerification).filter(EnrollmentVerification.user_id == user.user_id).all()
+    for verification in verifications:
+        verification.is_delete = True
+        verification.original_name = ""
+    user.verify_due_year = None
+    return [verification.stored_name for verification in verifications]
+
+
 @router.delete("/delete_user/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
 def delete_user(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
-    """刪除：帳號軟刪除並退出所有群組；跟停權不同，之後可以用相同的 email 重新註冊"""
+    """刪除：帳號軟刪除、退出所有群組、去識別化並刪除在學證明檔案；跟停權不同，之後可以用相同的 email 重新註冊"""
     admin = require_admin(request, db)
     if UserId == admin.user_id:
         raise APIException(400, "10015", "can't change own permissions")
@@ -530,7 +555,9 @@ def delete_user(request: Request, UserId: str, db: Session = Depends(get_db)) ->
     if user.role != Role.NORMAL:
         raise APIException(400, "10036", "demote before deleting")
     soft_delete_account(db, user, DELETE_REASON_DELETED)
+    enrollment_files = anonymize_account(db, user)
     db.commit()
+    remove_enrollment_files(enrollment_files)
 
     return APIResponse(
         status_code="00000",

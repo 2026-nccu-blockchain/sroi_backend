@@ -1,4 +1,5 @@
 """在學證明檔案：只接受 PDF、JPG、PNG，大小上限 5 MB；以檔案內容判斷格式，不看副檔名"""
+import logging
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -7,6 +8,8 @@ from fastapi import UploadFile
 
 from app.api.services.interview_files import UPLOAD_ROOT
 from app.core.exceptions import APIException
+
+logger = logging.getLogger(__name__)
 
 
 ENROLLMENT_UPLOAD_DIR = UPLOAD_ROOT / "enrollment_proofs"
@@ -48,3 +51,12 @@ def enrollment_file_path(stored_name: str) -> Path:
     if path.parent != ENROLLMENT_UPLOAD_DIR.resolve():
         raise APIException(404, "10034", "verification not found")
     return path
+
+
+def remove_enrollment_files(stored_names: list[str]) -> None:
+    """刪除在學證明檔案；檔案不存在就略過，刪除失敗只記錄，不中斷呼叫端"""
+    for stored_name in stored_names:
+        try:
+            enrollment_file_path(stored_name).unlink(missing_ok=True)
+        except (APIException, OSError):
+            logger.exception("刪除在學證明檔案 %s 失敗", stored_name)
