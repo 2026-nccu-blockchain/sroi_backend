@@ -13,9 +13,19 @@ from app.schemas.admin import (
     ExtendExternalRequest,
     ExternalInviteRequest,
     RejectEnrollmentRequest,
-    UnconfirmGroupRequest
+    UnconfirmGroupRequest,
+    UnsuspendRequest,
 )
-from app.api.services.enrollment import DELETE_REASON_DELETED, DELETE_REASON_SUSPENDED, serialize_enrollment, soft_delete_account
+from app.api.services.enrollment import (
+    DELETE_REASON_DELETED,
+    DELETE_REASON_SUSPENDED,
+    ROC_OFFSET,
+    SUSPENDED_REASONS,
+    now_taipei,
+    serialize_enrollment,
+    soft_delete_account,
+    window_end,
+)
 from app.api.services.enrollment_files import enrollment_file_path, remove_enrollment_files
 from app.api.services.email import send_external_invitation_email
 from app.api.services.external_accounts import (
@@ -23,6 +33,7 @@ from app.api.services.external_accounts import (
     account_extra,
     extend_valid_until,
     is_external,
+    is_external_expired,
     new_nonce,
     normalize_external_email,
     now_utc,
@@ -201,7 +212,10 @@ def serialize_admin_user(user: Account, status: str = USER_STATUS_ACTIVE) -> dic
         "email": user.email if "@" in user.email else user.email + EMAIL_DOMAIN,
         "account_type": user.account_type,
         "organization": user.organization,
+        "valid_until": user.valid_until,
         "status": status,
+        # 停權原因：suspended 管理員停權；enrollment_expired 在學驗證逾期；external_expired 使用期限到期
+        "suspend_reason": user.delete_reason if status == USER_STATUS_SUSPENDED else None,
     }
 
 
@@ -222,20 +236,22 @@ def show_all_user(request: Request, db: Session = Depends(get_db)) -> dict:
     # 在學驗證不影響角色，使用者同時也會出現在原本的角色清單
     pending = pending_enrollments(db)
     users_by_id = {user.user_id: user for user in all_user}
-    # 停權的帳號是軟刪除，另外查；只有一般使用者能被停權，所以放在一般使用者清單
+    # 停權（手動或期限到期）的帳號是軟刪除，另外查，放回原本角色的清單
     suspended = db.query(Account).filter(
         Account.is_delete == True,
-        Account.delete_reason == DELETE_REASON_SUSPENDED,
+        Account.delete_reason.in_(SUSPENDED_REASONS),
     ).all()
+    suspended_by_role = {role: [] for role in Role}
+    for user in suspended:
+        suspended_by_role[user.role].append(serialize_admin_user(user, USER_STATUS_SUSPENDED))
 
     return APIResponse(
         status_code="00000",
         message="success",
         response_datetime=datetime.now(),
-        admin=[serialize_admin_user(a) for a in admin],
-        db_editor=[serialize_admin_user(de) for de in db_editor],
-        normal_user=[serialize_admin_user(nu) for nu in normal_user]
-        + [serialize_admin_user(s, USER_STATUS_SUSPENDED) for s in suspended],
+        admin=[serialize_admin_user(a) for a in admin] + suspended_by_role[Role.ADMIN],
+        db_editor=[serialize_admin_user(de) for de in db_editor] + suspended_by_role[Role.DB_EDITOR],
+        normal_user=[serialize_admin_user(nu) for nu in normal_user] + suspended_by_role[Role.NORMAL],
         enrollment_pending_user=[
             {**serialize_admin_user(users_by_id[user_id]), "submitted_at": verification.create_time}
             for user_id, verification in pending.items()
@@ -493,19 +509,27 @@ def suspend_user(request: Request, UserId: str, db: Session = Depends(get_db)) -
 
 
 @router.post("/unsuspend_user/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
-def unsuspend_user(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
-    """解除停權：帳號恢復成一般使用者，可以再登入；停權時退出的群組不會自動加回"""
+def unsuspend_user(request: Request, UserId: str, data: UnsuspendRequest, db: Session = Depends(get_db)) -> dict:
+    """解除停權（手動或期限到期）：帳號恢復，可以再登入；停權時退出的群組不會自動加回。
+    校外帳號已過使用期限要一併延長；學生在學驗證已逾期就改成下一年 9 月再驗證"""
     require_admin(request, db)
     user = db.query(Account).filter(
         Account.user_id == UserId,
         Account.is_delete == True,
-        Account.delete_reason == DELETE_REASON_SUSPENDED,
+        Account.delete_reason.in_(SUSPENDED_REASONS),
     ).first()
     if user is None:
         raise APIException(404, "10001", "user not found")
     # 同一個 email 已經有使用中的帳號（例如停權後被刪除再重新註冊）就不能恢復
     if db.query(Account).filter(Account.email == user.email, Account.is_delete == False).first() is not None:
         raise APIException(400, "10006", "register duplicate")
+    if is_external_expired(user):
+        if data.years is None:
+            raise APIException(400, "10045", "years required for expired external account")
+        extend_valid_until(user, data.years)
+    now = now_taipei()
+    if user.verify_due_year is not None and now >= window_end(user.verify_due_year):
+        user.verify_due_year = now.year - ROC_OFFSET + 1
     user.is_delete = False
     user.delete_reason = None
     db.commit()

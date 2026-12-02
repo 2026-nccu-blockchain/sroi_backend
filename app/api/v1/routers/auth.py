@@ -24,6 +24,7 @@ from app.api.services.external_accounts import (
 )
 from app.api.services.enrollment import (
     DELETE_REASON_ENROLLMENT,
+    DELETE_REASON_EXTERNAL_EXPIRED,
     DISABLED_REASONS,
     EXPIRED,
     enrollment_state,
@@ -113,6 +114,8 @@ def disabled_account(db: Session, email: str):
 def raise_disabled(account: Account) -> None:
     if account.delete_reason == DELETE_REASON_ENROLLMENT:
         raise APIException(403, "10029", "account disabled: enrollment verification expired")
+    if account.delete_reason == DELETE_REASON_EXTERNAL_EXPIRED:
+        raise APIException(403, "10038", "external account expired")
     raise APIException(403, "10035", "account suspended")
 
 
@@ -138,8 +141,10 @@ def user_login(data: LoginRequest, db: Session = Depends(get_db)) -> dict:
         soft_delete_account(db, user, DELETE_REASON_ENROLLMENT)
         db.commit()
         raise APIException(403, "10029", "account disabled: enrollment verification expired")
-    # 校外帳號過了使用期限不能登入，管理員延長後就能再用
+    # 校外帳號過了使用期限就停權，管理員解除停權並延長後才能再用
     if is_external_expired(user):
+        soft_delete_account(db, user, DELETE_REASON_EXTERNAL_EXPIRED)
+        db.commit()
         raise APIException(403, "10038", "external account expired")
     payload = {"user_id": f"{user.user_id}"}
     token = create_access_token(payload)
