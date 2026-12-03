@@ -14,3 +14,4 @@ pillow-heif
 pip-audit
 sib-api-v3-sdk
 certifi
+segno>=1.6,<2

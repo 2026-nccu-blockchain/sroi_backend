@@ -2,12 +2,14 @@ from datetime import datetime, timedelta, timezone
 import secrets
 
 from fastapi import APIRouter, Depends, status, Request
+from fastapi.responses import Response
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import selectinload, with_loader_criteria
 
 from app.api.services.form_drafts import new_form_consent
+from app.api.services.form_sharing import public_form_url, render_form_qr
 from app.core.deps import return_payload
 from app.core.exceptions import APIException
 from app.core.permissions import (
@@ -437,6 +439,28 @@ def get_published_form(public_token: str, db: Session = Depends(get_db)) -> Form
     if form.published_consent is None:
         raise APIException(409, "20038", "This form must be republished with informed consent")
     return form
+
+
+@router.get(
+    "/public/{public_token}/qr-code",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}}},
+)
+def get_public_form_qr(public_token: str, db: Session = Depends(get_db)) -> Response:
+    form = db.query(Form.published_consent_id).filter(
+        Form.public_token == public_token,
+        Form.status == FormStatus.PUBLISHED,
+        Form.is_delete.is_(False),
+    ).first()
+    if form is None:
+        raise APIException(404, "20001", "Published form not found")
+    if form.published_consent_id is None:
+        raise APIException(409, "20038", "This form must be republished with informed consent")
+    return Response(
+        content=render_form_qr(public_form_url(public_token)),
+        media_type="image/png",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.patch("/{form_id}", response_model=FormRead)

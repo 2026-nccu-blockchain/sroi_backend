@@ -1,8 +1,10 @@
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator, model_validator
 
+from app.api.services.form_sharing import public_form_url
+from app.core.config import get_settings
 from app.models.model import FormStatus, QuestionType, ResponseStatus
 
 
@@ -185,6 +187,21 @@ class FormRead(ORMModel):
     update_time: Optional[datetime]
     pages: list[PageRead] = Field(default_factory=list)
     consent: Optional[ConsentRead] = Field(default=None, validation_alias="draft_consent")
+
+    @computed_field
+    @property
+    def public_url(self) -> str | None:
+        if self.status == FormStatus.PUBLISHED.value and self.public_token:
+            return public_form_url(self.public_token)
+        return None
+
+    @computed_field
+    @property
+    def qr_code_url(self) -> str | None:
+        if self.status == FormStatus.PUBLISHED.value and self.public_token:
+            prefix = get_settings().api_v1_prefix.rstrip("/")
+            return f"{prefix}/form/public/{self.public_token}/qr-code"
+        return None
 
 
 class PublicFormRead(ORMModel):
