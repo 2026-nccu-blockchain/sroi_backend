@@ -6,18 +6,25 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
-from app.api.services.exchange_rates import get_exchange_rates, month_end_date
+from app.api.services.exchange_rates import (
+    ExchangeRate,
+    completed_month_end_date,
+    get_exchange_rates,
+    month_end_date,
+    require_monthly_rate,
+)
 from app.models.model import FinancialProxy
 from app.db.session import get_db
 from app.core.deps import return_payload
 from app.core.permissions import can_review_database
-from app.schemas.financial_proxy import ExchangeRateMonth, FinancialProxyCreate
+from app.schemas.financial_proxy import ExchangeRateMonth, FinancialProxyCreate, FinancialProxyFields
 
 router = APIRouter()
 
 
-class ProxyRead(FinancialProxyCreate):
+class ProxyRead(FinancialProxyFields):
     proxy_id: str
+    default_exchange_rate: Decimal | None = None
     review_status: Literal["pending", "approved", "rejected"]
     model_config = ConfigDict(from_attributes=True)
 
@@ -79,6 +86,15 @@ def _approved_proxies(db: Session) -> list[FinancialProxy]:
     )
 
 
+def _proposal_monthly_rate(currency: str, month: str | None) -> Decimal | None:
+    if currency == "TWD":
+        return None
+    rate_date = completed_month_end_date(month)
+    if rate_date is None:
+        raise HTTPException(status_code=400, detail="外幣代理變數需要選擇匯率年月")
+    return require_monthly_rate(currency, rate_date)
+
+
 @router.get("/catalog", response_model=list[ProxyRead])
 def list_proxy_catalog(
     db: Session = Depends(get_db),
@@ -94,15 +110,19 @@ def list_proxy_options(
     exchange_rate_month: ExchangeRateMonth | None = None,
 ):
     """提供已通過審核的代理變數及 SROI 所需的台幣換算。"""
-    rate_date = month_end_date(exchange_rate_month)
+    rate_date = completed_month_end_date(exchange_rate_month)
     proxies = _approved_proxies(db)
     rates = get_exchange_rates({proxy.currency for proxy in proxies}, rate_date)
     options = []
     for proxy in proxies:
         exchange = rates.get(proxy.currency)
+        if proxy.default_exchange_rate is not None and (
+            exchange_rate_month is None or exchange_rate_month == proxy.default_exchange_rate_month
+        ):
+            exchange = ExchangeRate(proxy.default_exchange_rate, month_end_date(proxy.default_exchange_rate_month))
         options.append(ProxyOptionRead(
             **ProxyRead.model_validate(proxy).model_dump(),
-            value_twd=proxy.value * exchange.rate_to_twd if exchange else None,
+            value_twd=exchange.convert_to_twd(proxy.value) if exchange else None,
             exchange_rate=exchange.rate_to_twd if exchange else None,
             exchange_rate_date=exchange.date if exchange else None,
         ))
@@ -152,12 +172,14 @@ def create_proxy(
     db: Session = Depends(get_db),
     payload: dict = Depends(return_payload),
 ):
+    month = data.default_exchange_rate_month if data.currency != "TWD" else None
     item = FinancialProxy(
         created_by=str(payload["user_id"]),
         name=data.name,
         value=data.value,
         currency=data.currency,
-        unit=data.unit,
+        default_exchange_rate_month=month,
+        default_exchange_rate=_proposal_monthly_rate(data.currency, month),
         note=data.note,
         review_status="pending",
     )
@@ -177,11 +199,19 @@ def update_proxy(
     item = get_owned_proxy(db, proxy_id, str(payload["user_id"]))
     if item.review_status != "rejected":
         raise HTTPException(status_code=409, detail="只有退回的申請可以修改後重新送審")
+    currency = data.currency if "currency" in data.model_fields_set else item.currency
+    if currency == "TWD":
+        month = None
+    elif "default_exchange_rate_month" in data.model_fields_set:
+        month = data.default_exchange_rate_month
+    else:
+        month = item.default_exchange_rate_month if currency == item.currency else None
+    if currency != item.currency or month != item.default_exchange_rate_month or item.default_exchange_rate is None:
+        item.default_exchange_rate = _proposal_monthly_rate(currency, month)
+    item.default_exchange_rate_month = month
     item.name = data.name
     item.value = data.value
-    if "currency" in data.model_fields_set:
-        item.currency = data.currency
-    item.unit = data.unit
+    item.currency = currency
     item.note = data.note
     item.review_status = "pending"
     item.reviewed_by = None

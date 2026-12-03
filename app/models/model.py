@@ -306,7 +306,7 @@ class FormConsent(Base):
     contact_name = Column(String(255), nullable=False, default="")
     contact_email = Column(String(255), nullable=False, default="")
     contact_phone = Column(String(100), nullable=False, default="")
-    requires_guardian = Column(Boolean, nullable=False, default=True, server_default="true")
+    requires_guardian = Column(Boolean, nullable=False, default=False, server_default="false")
     secondary_use_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     published_at = Column(DateTime(timezone=True))
     is_delete = Column(Boolean, nullable=False, default=False, server_default="false")
@@ -392,6 +392,13 @@ class Project(Base):
 
 class ProjectCost(Base):
     __tablename__ = "project_costs"
+    __table_args__ = (
+        CheckConstraint(
+            "(currency = 'TWD' AND exchange_rate_month IS NULL AND exchange_rate IS NULL) OR "
+            "(currency <> 'TWD' AND exchange_rate_month IS NOT NULL AND exchange_rate IS NOT NULL AND exchange_rate > 0)",
+            name="ck_project_costs_exchange_rate",
+        ),
+    )
 
     cost_id = Column(String(36), primary_key=True, index=True, nullable=False, default=lambda: str(uuid.uuid4()))
     project_id = Column(String(36), ForeignKey("projects.project_id", ondelete="CASCADE"), nullable=False, index=True)
@@ -399,6 +406,9 @@ class ProjectCost(Base):
     stakeholder_id = Column(String(36), ForeignKey("project_stakeholders.stakeholder_id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String(255), nullable=False)  # 項目
     price = Column(Numeric(14, 2), nullable=False, default=0)  # 單價
+    currency = Column(String(3), nullable=False, default="TWD", server_default="TWD")
+    exchange_rate_month = Column(String(7), nullable=True)
+    exchange_rate = Column(Numeric(), nullable=True)
     quantity = Column(Integer, nullable=False, default=1, server_default="1")  # 個數
     funding_source = Column(String(255), nullable=False, default="", server_default="")  # 經費來源
     position = Column(Integer, nullable=False, default=0)
@@ -505,6 +515,7 @@ class ProjectOutcomeValuation(Base):
     quantity = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")
     financial_proxy_value = Column(Numeric(18, 4), nullable=False, default=0, server_default="0")
     exchange_rate_month = Column(String(7), nullable=True)
+    exchange_rate = Column(Numeric(), nullable=True)
     deadweight_rate = Column(Numeric(5, 4), nullable=False, default=0, server_default="0")
     attribution_rate = Column(Numeric(5, 4), nullable=False, default=0, server_default="0")
     displacement_rate = Column(Numeric(5, 4), nullable=False, default=0, server_default="0")
@@ -696,10 +707,10 @@ class ConsentRecord(Base):
         index=True,
     )
     respondent_email = Column(String(255), nullable=False)
-    participant_name = Column(String(255), nullable=False)
+    participant_name = Column(String(255), nullable=True)
     participant_agreed = Column(Boolean, nullable=False)
     secondary_use_agreed = Column(Boolean, nullable=False, default=False, server_default="false")
-    is_adult = Column(Boolean, nullable=False)
+    is_adult = Column(Boolean, nullable=True)
     guardian_name = Column(String(255))
     guardian_relationship = Column(String(100))
     guardian_agreed = Column(Boolean)
@@ -759,7 +770,8 @@ class FinancialProxy(Base):
     name = Column(String(255), nullable=False)
     value = Column(Numeric(18, 4), nullable=False)
     currency = Column(String(3), nullable=False, default="TWD", server_default="TWD")
-    unit = Column(String(50), nullable=False, default="元", server_default="元")
+    default_exchange_rate_month = Column(String(7), nullable=True)
+    default_exchange_rate = Column(Numeric(), nullable=True)
     note = Column(Text, nullable=False, default="")
     review_status = Column(String(10), nullable=False, default="pending", server_default="pending")
     reviewed_by = Column(String(36), ForeignKey("accounts.user_id"), nullable=True)
