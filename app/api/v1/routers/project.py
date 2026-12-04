@@ -2,7 +2,7 @@ import io
 import shutil
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Literal, Optional
@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import func, literal
 from sqlalchemy.orm import Session, selectinload, with_loader_criteria
-from sqlalchemy import and_, case, exists, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session, aliased, selectinload, with_loader_criteria
 from starlette.concurrency import run_in_threadpool
 
@@ -759,6 +759,11 @@ def list_reviewing_projects(
 
 
 PROJECT_PHASES = ("not_started", "in_progress", "pending_close", "closed", "reviewing", "published")
+ProjectPhaseName = Literal["not_started", "in_progress", "pending_close", "closed", "reviewing", "published"]
+
+TAIPEI = timezone(timedelta(hours=8))
+# 所屬單位下拉選單最多回傳幾個
+ORGANIZATION_OPTION_LIMIT = 100
 
 
 def _phase_expr():
@@ -779,18 +784,43 @@ def _escape_like(keyword: str) -> str:
     return keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _contains(column, keyword: str):
+    return column.ilike(f"%{_escape_like(keyword)}%", escape="!")
+
+
+def _month_start(month: str) -> datetime:
+    """"YYYY-MM" -> 該月 1 日 00:00（台灣時間）"""
+    year, mon = map(int, month.split("-"))
+    return datetime(year, mon, 1, tzinfo=TAIPEI)
+
+
+def _next_month_start(month: str) -> datetime:
+    """"YYYY-MM" -> 下個月 1 日 00:00（台灣時間），當作該月的結束（不含）"""
+    year, mon = map(int, month.split("-"))
+    return datetime(year + mon // 12, mon % 12 + 1, 1, tzinfo=TAIPEI)
+
+
 # 同樣要放在 /{project_id} 之前
 @router.get("/all", response_model=AdminProjectPage)
 def list_all_projects(
     scope: Literal["all", "personal", "group"] = "all",
-    phase: Literal["all", "not_started", "in_progress", "pending_close", "closed", "reviewing", "published"] = "all",
-    q: str = Query(default="", max_length=100),
+    # 可以帶多個：?phase=in_progress&phase=closed；不帶就是全部狀態
+    phase: list[ProjectPhaseName] = Query(default=[]),
+    name: str = Query(default="", max_length=100),
+    organization: str = Query(default="", max_length=100),
+    owner: str = Query(default="", max_length=100),
+    month_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    month_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     payload: dict = Depends(return_payload),
 ) -> dict:
-    """管理員：所有人的個人專案與所有群組專案；篩選、搜尋、計數、分頁都在資料庫做。"""
+    """管理員：所有人的個人專案與所有群組專案；篩選、搜尋、計數、分頁都在資料庫做。
+
+    時間以台灣時間的月份判斷（和前端 matchesProjectFilters 相同規則）：
+    只給 month_from 是開始月份在當月之後；只給 month_to 是結束月份在當月之前；兩個都給是專案期間和這段月份有重疊。
+    """
     user_id = _user_id(payload)
     if not is_admin(db, user_id):
         raise APIException(403, "10008", "permission denied")
@@ -798,30 +828,41 @@ def list_all_projects(
     creator = aliased(Account)
     phase_col = _phase_expr()
     is_group = Project.group_id.isnot(None)
-    keyword = q.strip()
+    phases = sorted(set(phase))
+    name, organization, owner = name.strip(), organization.strip(), owner.strip()
 
-    # 共用的 FROM + 基本條件：未刪除 + 搜尋（名稱、單位、建立者、群組名）
+    # 管理員看得到的專案：未刪除；群組草稿只有建立者看得到，管理員也看不到
+    visible = (
+        Project.is_delete.is_(False),
+        or_(Project.is_draft.is_(False), Project.created_by == user_id),
+    )
+
+    # 共用的 FROM + 看得到的專案 + 搜尋條件（狀態、個人／群組另外處理，才算得出各分類的數量）
     def base(*columns):
         query = db.query(*columns).select_from(Project).outerjoin(
             creator, creator.user_id == Project.created_by
         ).outerjoin(
             Group, Group.group_id == Project.group_id
-        ).filter(
-            Project.is_delete.is_(False),
-            # 群組草稿只有建立者看得到，管理員也看不到
-            or_(Project.is_draft.is_(False), Project.created_by == user_id),
-        )
-        if keyword:
-            pattern = f"%{_escape_like(keyword)}%"
-            query = query.filter(or_(
-                Project.name.ilike(pattern, escape="!"),
-                Project.organization.ilike(pattern, escape="!"),
-                creator.name.ilike(pattern, escape="!"),
-                Group.title.ilike(pattern, escape="!"),
-            ))
+        ).filter(*visible)
+        if name:
+            query = query.filter(_contains(Project.name, name))
+        if organization:
+            query = query.filter(_contains(Project.organization, organization))
+        if owner:
+            # 擁有者：個人專案看建立者姓名，群組專案看群組名稱或建立者姓名
+            query = query.filter(or_(_contains(creator.name, owner), _contains(Group.title, owner)))
+        if month_from and month_to:
+            query = query.filter(
+                Project.begin < _next_month_start(month_to),
+                Project.end >= _month_start(month_from),
+            )
+        elif month_from:
+            query = query.filter(Project.begin >= _month_start(month_from))
+        elif month_to:
+            query = query.filter(Project.end < _next_month_start(month_to))
         return query
 
-    # 一次拿到 (個人/群組) × 狀態 的數量，兩層分頁的數字都從這裡算
+    # 一次拿到 (個人/群組) × 狀態 的數量
     # 先包成子查詢再 GROUP BY，避免 CASE 裡的字串參數在 SELECT 和 GROUP BY 被當成不同運算式
     counted = base(is_group.label("is_group"), phase_col.label("phase")).subquery()
     scope_counts = {"all": 0, "personal": 0, "group": 0}
@@ -836,11 +877,6 @@ def list_all_projects(
             phase_counts["all"] += count
             phase_counts[phase_value] += count
 
-    has_published_form = exists().where(
-        Form.project_id == Project.project_id,
-        Form.is_delete.is_(False),
-        Form.status == FormStatus.PUBLISHED,
-    )
     items_query = base(
         Project.project_id,
         Project.owner_id,
@@ -855,14 +891,13 @@ def list_all_projects(
         Project.published_at,
         creator.name.label("creator_name"),
         Group.title.label("group_title"),
-        has_published_form.label("has_published_form"),
     )
     if scope == "personal":
         items_query = items_query.filter(Project.group_id.is_(None))
     elif scope == "group":
         items_query = items_query.filter(Project.group_id.isnot(None))
-    if phase != "all":
-        items_query = items_query.filter(phase_col == phase)
+    if phases:
+        items_query = items_query.filter(phase_col.in_(phases))
 
     rows = items_query.order_by(
         Project.update_time.desc().nullslast(),
@@ -871,13 +906,26 @@ def list_all_projects(
         Project.project_id,
     ).offset((page - 1) * page_size).limit(page_size).all()
 
+    # 所屬單位下拉選單：所有看得到的專案（不受搜尋條件影響），專案數多的排前面
+    organization_count = func.count(Project.project_id)
+    organizations = [
+        {"value": value, "count": count}
+        for value, count in db.query(Project.organization, organization_count)
+        .filter(*visible, Project.organization.isnot(None), Project.organization != "")
+        .group_by(Project.organization)
+        .order_by(organization_count.desc(), Project.organization)
+        .limit(ORGANIZATION_OPTION_LIMIT)
+        .all()
+    ]
+
     return {
         "items": [AdminProjectListItem.model_validate(dict(row._mapping)) for row in rows],
-        "total": phase_counts[phase],
+        "total": sum(phase_counts[key] for key in phases) if phases else phase_counts["all"],
         "page": page,
         "page_size": page_size,
         "scope_counts": scope_counts,
         "phase_counts": phase_counts,
+        "organizations": organizations,
     }
 
 

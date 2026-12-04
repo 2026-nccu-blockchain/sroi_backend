@@ -30,6 +30,7 @@ class RegisterRequest(BaseModel):
     register_token: str
     password: str
     name: str
+    campus_id: str  # 學號（9 碼）或教職員編號（6 碼）
 
 # 忘記密碼：寄驗證碼 → 驗證碼換 reset_token → 用 reset_token 設定新密碼
 class ForgotPasswordSendCodeRequest(AccountIdentifier):
