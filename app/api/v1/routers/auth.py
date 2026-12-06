@@ -24,6 +24,7 @@ from app.api.services.external_accounts import (
 )
 from app.api.services.enrollment import (
     DELETE_REASON_ENROLLMENT,
+    DELETE_REASON_EXTERNAL_EXPIRED,
     DISABLED_REASONS,
     EXPIRED,
     enrollment_state,
@@ -50,6 +51,9 @@ import secrets
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# 教職員編號：固定 6 碼英數字
+STAFF_ID_PATTERN = re.compile(r"^[A-Z0-9]{6}$")
 
 CODE_LENGTH = 8
 # 拿掉容易看錯的 0/O、1/I/L
@@ -110,6 +114,8 @@ def disabled_account(db: Session, email: str):
 def raise_disabled(account: Account) -> None:
     if account.delete_reason == DELETE_REASON_ENROLLMENT:
         raise APIException(403, "10029", "account disabled: enrollment verification expired")
+    if account.delete_reason == DELETE_REASON_EXTERNAL_EXPIRED:
+        raise APIException(403, "10038", "external account expired")
     raise APIException(403, "10035", "account suspended")
 
 
@@ -135,8 +141,10 @@ def user_login(data: LoginRequest, db: Session = Depends(get_db)) -> dict:
         soft_delete_account(db, user, DELETE_REASON_ENROLLMENT)
         db.commit()
         raise APIException(403, "10029", "account disabled: enrollment verification expired")
-    # 校外帳號過了使用期限不能登入，管理員延長後就能再用
+    # 校外帳號過了使用期限就停權，管理員解除停權並延長後才能再用
     if is_external_expired(user):
+        soft_delete_account(db, user, DELETE_REASON_EXTERNAL_EXPIRED)
+        db.commit()
         raise APIException(403, "10038", "external account expired")
     payload = {"user_id": f"{user.user_id}"}
     token = create_access_token(payload)
@@ -328,15 +336,22 @@ def user_register(data: RegisterRequest, db: Session = Depends(get_db)) -> dict:
     disabled = disabled_account(db, email)
     if disabled is not None:
         raise_disabled(disabled)
-    # email 前綴是 9 碼數字才是學生，學號就是前綴；註冊後不能改 email，所以學號固定
-    campus_id = student_id_of(email)
+    campus_id = data.campus_id.strip().upper()
+    # email 前綴是 9 碼數字才是學生，學號就是前綴；填的編號要一致，在學驗證才不會被繞過
+    student_id = student_id_of(email)
+    if student_id is not None:
+        if campus_id != student_id:
+            raise APIException(400, "10044", "campus id does not match student email")
+    elif not STAFF_ID_PATTERN.fullmatch(campus_id):
+        # 教職員編號固定 6 碼
+        raise APIException(400, "10043", "invalid staff id")
     new_account = Account(
         email=email,
         hash_password=" ", #不能是null，下面才會設密碼,
         name=data.name,
         role=Role.NORMAL,
         campus_id=campus_id,
-        verify_due_year=initial_due_year(campus_id) if campus_id else None,
+        verify_due_year=initial_due_year(student_id) if student_id else None,
     )
     new_account.set_password(data.password)
     db.add(new_account)

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from app.core.deps import require_enrollment_access, verify_token, return_payload
 from app.api.services.enrollment import UPLOADABLE_STATES, enrollment_state, serialize_enrollment
 from app.api.services.external_accounts import account_extra, is_external_expired
+from app.api.services.group_leaders import leaders_by_group
 from app.api.services.enrollment_files import detect_enrollment_type, read_enrollment_file, save_enrollment_file
 from app.schemas.user import (
     AddGroupRequest,
@@ -62,6 +63,8 @@ def my_group(request: Request, db: Session = Depends(get_db)) -> dict:
         GroupAccount.is_delete == False,
         Group.is_delete == False,
     ).all()
+    # 列表要顯示組長、也要能用組長名稱搜尋
+    leaders = leaders_by_group(db, [group.group_id for group in groups])
     verified_group = []
     in_progress_group = []
     unverified_group = []
@@ -83,7 +86,8 @@ def my_group(request: Request, db: Session = Depends(get_db)) -> dict:
                 "title": vg.title,
                 "desc": vg.desc,
                 "begin": vg.begin,
-                "end": vg.end
+                "end": vg.end,
+                "leaders": leaders.get(vg.group_id, []),
             }
             for vg in verified_group
         ],
@@ -93,7 +97,8 @@ def my_group(request: Request, db: Session = Depends(get_db)) -> dict:
                 "title": ipg.title,
                 "desc": ipg.desc,
                 "begin": ipg.begin,
-                "end": ipg.end
+                "end": ipg.end,
+                "leaders": leaders.get(ipg.group_id, []),
             }
             for ipg in in_progress_group
         ],
@@ -104,6 +109,7 @@ def my_group(request: Request, db: Session = Depends(get_db)) -> dict:
                 "desc": uvg.desc,
                 "begin": uvg.begin,
                 "end": uvg.end,
+                "leaders": leaders.get(uvg.group_id, []),
                 "reason": uvg.reason
             }
             for uvg in unverified_group
