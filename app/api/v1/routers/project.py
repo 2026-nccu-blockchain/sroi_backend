@@ -809,8 +809,10 @@ def list_all_projects(
     name: str = Query(default="", max_length=100),
     organization: str = Query(default="", max_length=100),
     owner: str = Query(default="", max_length=100),
-    month_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    month_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    begin_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    end_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    active_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    active_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -818,8 +820,9 @@ def list_all_projects(
 ) -> dict:
     """管理員：所有人的個人專案與所有群組專案；篩選、搜尋、計數、分頁都在資料庫做。
 
-    時間以台灣時間的月份判斷（和前端 matchesProjectFilters 相同規則）：
-    只給 month_from 是開始月份在當月之後；只給 month_to 是結束月份在當月之前；兩個都給是專案期間和這段月份有重疊。
+    時間以台灣時間的月份判斷，含當月（和前端 matchesProjectFilters 相同規則），三個條件分開判斷、符合任一個就算：
+    begin_from 是開始月份在當月之後；end_to 是結束月份在當月之前；
+    active_from、active_to 是專案期間和這段月份有重疊，只給一邊就是另一邊不限。
     """
     user_id = _user_id(payload)
     if not is_admin(db, user_id):
@@ -851,15 +854,21 @@ def list_all_projects(
         if owner:
             # 擁有者：個人專案看建立者姓名，群組專案看群組名稱或建立者姓名
             query = query.filter(or_(_contains(creator.name, owner), _contains(Group.title, owner)))
-        if month_from and month_to:
-            query = query.filter(
-                Project.begin < _next_month_start(month_to),
-                Project.end >= _month_start(month_from),
-            )
-        elif month_from:
-            query = query.filter(Project.begin >= _month_start(month_from))
-        elif month_to:
-            query = query.filter(Project.end < _next_month_start(month_to))
+        date_conditions = []
+        if begin_from:
+            date_conditions.append(Project.begin >= _month_start(begin_from))
+        if end_to:
+            date_conditions.append(Project.end < _next_month_start(end_to))
+        # 期間有重疊：結束不早於 active_from、開始不晚於 active_to
+        active = []
+        if active_from:
+            active.append(Project.end >= _month_start(active_from))
+        if active_to:
+            active.append(Project.begin < _next_month_start(active_to))
+        if active:
+            date_conditions.append(and_(*active))
+        if date_conditions:
+            query = query.filter(or_(*date_conditions))
         return query
 
     # 一次拿到 (個人/群組) × 狀態 的數量
