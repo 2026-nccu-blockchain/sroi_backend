@@ -34,6 +34,8 @@ class APIResponse(BaseModel):
     group_leaders: Optional[list] = None
     group_members: Optional[list] = None
     group_role: Optional[str] = None
+    # 停權、刪除前確認：使用者擔任組長的群組
+    leader_groups: Optional[list] = None
     admin: Optional[list] = None
     db_editor: Optional[list] = None
     normal_user: Optional[list] = None

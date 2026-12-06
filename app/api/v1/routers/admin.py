@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import FileResponse
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
 from app.models.model import Role, GroupRole, GroupStatus, Account, EnrollmentStatus, EnrollmentVerification, ExternalInvitation, Group, GroupAccount, EMAIL_DOMAIN
@@ -504,9 +504,57 @@ def remove_admin(request: Request, UserId: str, db: Session = Depends(get_db)) -
     )
 
 
+def _leader_groups(db: Session, user_id: str) -> list[dict]:
+    """使用者擔任組長的群組（未刪除），附上每個群組目前的組長人數（只算未停權的帳號），依群組名稱排序"""
+    groups = db.query(Group).join(GroupAccount, GroupAccount.group_id == Group.group_id).filter(
+        GroupAccount.user_id == user_id,
+        GroupAccount.group_role == GroupRole.LEADER,
+        GroupAccount.is_delete == False,
+        Group.is_delete == False,
+    ).order_by(Group.title).all()
+    if not groups:
+        return []
+    counts = dict(
+        db.query(GroupAccount.group_id, func.count(GroupAccount.uuid)).join(
+            Account, Account.user_id == GroupAccount.user_id
+        ).filter(
+            GroupAccount.group_id.in_([group.group_id for group in groups]),
+            GroupAccount.group_role == GroupRole.LEADER,
+            GroupAccount.is_delete == False,
+            Account.is_delete == False,
+        ).group_by(GroupAccount.group_id).all()
+    )
+    return [
+        {
+            "group_id": group.group_id,
+            "title": group.title,
+            "leader_count": counts.get(group.group_id, 0),
+            "is_only_leader": counts.get(group.group_id, 0) <= 1,
+        }
+        for group in groups
+    ]
+
+
+@router.get("/user_leader_groups/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
+def show_user_leader_groups(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
+    """停權、刪除前確認：使用者是哪些群組的組長、是否為唯一的組長"""
+    require_admin(request, db)
+    user = db.query(Account).filter(Account.user_id == UserId, Account.is_delete == False).first()
+    if user is None:
+        raise APIException(404, "10001", "user not found")
+
+    return APIResponse(
+        status_code="00000",
+        message="success",
+        response_datetime=datetime.now(),
+        leader_groups=_leader_groups(db, UserId),
+    )
+
+
 @router.post("/suspend_user/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
 def suspend_user(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
-    """停權：帳號軟刪除並退出所有群組（失去組長的群組自動遞補）；之後不能用相同的學號（email 前綴）登入或重新註冊"""
+    """停權：帳號軟刪除並退出所有群組；之後不能用相同的學號（email 前綴）登入或重新註冊。
+    是某個群組唯一的組長時不能停權，要先由管理員調整該群組的組長"""
     admin = require_admin(request, db)
     if UserId == admin.user_id:
         raise APIException(400, "10015", "can't change own permissions")
@@ -516,6 +564,8 @@ def suspend_user(request: Request, UserId: str, db: Session = Depends(get_db)) -
     # 只能停權一般使用者；管理員、資料庫編輯者要先移除權限
     if user.role != Role.NORMAL:
         raise APIException(400, "10036", "demote before suspending")
+    if any(group["is_only_leader"] for group in _leader_groups(db, UserId)):
+        raise APIException(400, "10046", "only leader of a group")
     soft_delete_account(db, user, DELETE_REASON_SUSPENDED)
     db.commit()
 
@@ -586,7 +636,8 @@ def anonymize_account(db: Session, user: Account) -> list[str]:
 
 @router.delete("/delete_user/{UserId}", response_model=APIResponse, response_model_exclude_none=True)
 def delete_user(request: Request, UserId: str, db: Session = Depends(get_db)) -> dict:
-    """刪除：帳號軟刪除、退出所有群組、去識別化並刪除在學證明檔案；跟停權不同，之後可以用相同的 email 重新註冊"""
+    """刪除：帳號軟刪除、退出所有群組、去識別化並刪除在學證明檔案；跟停權不同，之後可以用相同的 email 重新註冊。
+    跟停權一樣，是某個群組唯一的組長時不能刪除，要先由管理員調整該群組的組長"""
     admin = require_admin(request, db)
     if UserId == admin.user_id:
         raise APIException(400, "10015", "can't change own permissions")
@@ -596,6 +647,8 @@ def delete_user(request: Request, UserId: str, db: Session = Depends(get_db)) ->
     # 跟停權一樣，管理員、資料庫編輯者要先移除權限
     if user.role != Role.NORMAL:
         raise APIException(400, "10036", "demote before deleting")
+    if any(group["is_only_leader"] for group in _leader_groups(db, UserId)):
+        raise APIException(400, "10046", "only leader of a group")
     soft_delete_account(db, user, DELETE_REASON_DELETED)
     enrollment_files = anonymize_account(db, user)
     db.commit()
