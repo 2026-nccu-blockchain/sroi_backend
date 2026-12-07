@@ -16,12 +16,11 @@ DEFAULT_CONSENT = {
     "contact_name": "政大「多元共容・文山共好」USR計畫辦公室",
     "contact_email": "nccuusr@gmail.com",
     "contact_phone": "02-29393091 分機 51479",
-    "requires_guardian": True,
     "secondary_use_enabled": True,
 }
 
 
-RESPONDENT_INFO_CONTENT = "請填寫以下基本資料，電子郵件將用於確認每人只填寫一次。"
+RESPONDENT_INFO_CONTENT = "請填寫以下基本資料。"
 
 
 def new_form_consent() -> FormConsent:

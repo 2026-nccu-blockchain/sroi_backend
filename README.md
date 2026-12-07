@@ -30,6 +30,7 @@ API 文件：http://localhost:8000/docs
 | `SECRET_KEY` | JWT 簽章金鑰 |
 | `JWT_EXPIRATION_MINUTES` | Token 有效時間（分鐘） |
 | `MAX_REQUESTS` / `WINDOW_SECONDS` | Rate limit 設定 |
+| `FRONTEND_BASE_URL` | 前端網站的完整網址，公開填答連結、表單 QR Code 和邀請信都會使用 |
 
 ## Alembic
 

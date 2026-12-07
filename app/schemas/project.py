@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.model import FormStatus, GroupRole
-from app.schemas.financial_proxy import ExchangeRateMonth
+from app.schemas.financial_proxy import ExchangeRateMonth, ProxyCurrency
 
 
 DEFAULT_PROJECT_NAME = "未命名的專案"
@@ -24,6 +24,8 @@ class CostInput(BaseModel):
     cost_id: Optional[str] = None
     name: str = Field(min_length=1, max_length=255)
     price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+    currency: ProxyCurrency = "TWD"
+    exchange_rate_month: ExchangeRateMonth | None = None
     quantity: int = Field(default=1, ge=1)
     funding_source: str = Field(default="", max_length=255)
 
@@ -70,6 +72,9 @@ class CostRead(ORMModel):
     stakeholder_id: Optional[str]
     name: str
     price: Decimal
+    currency: ProxyCurrency
+    exchange_rate_month: ExchangeRateMonth | None
+    exchange_rate: Decimal | None
     quantity: int
     funding_source: str
     position: int

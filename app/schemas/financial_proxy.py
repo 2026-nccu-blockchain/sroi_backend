@@ -2,7 +2,7 @@ from decimal import Decimal
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints
 
 
 ProxyCurrency = Literal[
@@ -12,14 +12,19 @@ ProxyCurrency = Literal[
 ExchangeRateMonth = Annotated[str, Field(pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")]
 
 
-class FinancialProxyCreate(BaseModel):
+class FinancialProxyFields(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     value: Decimal = Field(max_digits=18, decimal_places=4)
     currency: ProxyCurrency = "TWD"
     note: str = ""
+    default_exchange_rate_month: ExchangeRateMonth | None = None
 
 
-class FinancialProxyResponse(FinancialProxyCreate):
+class FinancialProxyCreate(FinancialProxyFields):
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class FinancialProxyResponse(FinancialProxyFields):
     proxy_id: str
     created_by: str
     create_time: datetime
