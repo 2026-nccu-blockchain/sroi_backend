@@ -8,6 +8,10 @@ from app.core.config import get_settings
 from app.models.model import FormStatus, QuestionType, ResponseStatus
 
 
+SCALE_STARTS = (0, 1)
+SCALE_ENDS = range(2, 11)
+
+
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True, use_enum_values=True)
 
@@ -33,6 +37,8 @@ class QuestionCreate(BaseModel):
     position: int = Field(default=0, ge=0)
     scale_begin: Optional[int] = None
     scale_end: Optional[int] = None
+    scale_begin_label: Optional[str] = Field(default=None, max_length=255)
+    scale_end_label: Optional[str] = Field(default=None, max_length=255)
     is_multiple: bool = False
     jump_rules: list[dict[str, str]] = Field(default_factory=list)
     options: list[QuestionOptionCreate] = Field(default_factory=list)
@@ -42,10 +48,13 @@ class QuestionCreate(BaseModel):
         if self.question_type == QuestionType.SC:
             if self.scale_begin is None or self.scale_end is None:
                 raise ValueError("量表題必須提供 scale_begin 與 scale_end")
-            if self.scale_begin != 1:
-                raise ValueError("量表題必須從 1 開始")
-            if self.scale_end not in {3, 5, 7, 9}:
-                raise ValueError("量表選項數只能是 3、5、7 或 9")
+            if self.scale_begin not in SCALE_STARTS:
+                raise ValueError("量表最低分只能是 0 或 1")
+            if self.scale_end not in SCALE_ENDS:
+                raise ValueError("量表最高分必須介於 2 到 10")
+        else:
+            self.scale_begin_label = None
+            self.scale_end_label = None
         if self.question_type == QuestionType.CQ and len(self.options) < 1:
             raise ValueError("選擇題至少需要一個選項")
         if self.question_type != QuestionType.CQ:
@@ -61,6 +70,8 @@ class QuestionUpdate(BaseModel):
     position: Optional[int] = Field(default=None, ge=0)
     scale_begin: Optional[int] = None
     scale_end: Optional[int] = None
+    scale_begin_label: Optional[str] = Field(default=None, max_length=255)
+    scale_end_label: Optional[str] = Field(default=None, max_length=255)
     is_multiple: Optional[bool] = None
     jump_rules: Optional[list[dict[str, str]]] = None
     options: Optional[list[QuestionOptionCreate]] = None
@@ -76,6 +87,8 @@ class QuestionRead(ORMModel):
     position: int
     scale_begin: Optional[int]
     scale_end: Optional[int]
+    scale_begin_label: Optional[str] = None
+    scale_end_label: Optional[str] = None
     is_multiple: bool
     is_temp: bool
     pre_id: Optional[str]

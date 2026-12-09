@@ -38,6 +38,8 @@ from app.models.model import (
     ResponseStatus,
 )
 from app.schemas.form import (
+    SCALE_ENDS,
+    SCALE_STARTS,
     AnswerRead,
     ConsentRead,
     ConsentRecordRead,
@@ -174,6 +176,8 @@ def _add_question(
         position=data.position,
         scale_begin=data.scale_begin,
         scale_end=data.scale_end,
+        scale_begin_label=data.scale_begin_label,
+        scale_end_label=data.scale_end_label,
         is_multiple=data.is_multiple,
         jump_rules=data.jump_rules,
         is_temp=is_temp,
@@ -703,10 +707,13 @@ def update_question(
     if question.question_type == QuestionType.SC:
         if question.scale_begin is None or question.scale_end is None:
             raise APIException(400, "20016", "Scale question requires scale_begin and scale_end")
-        if question.scale_begin != 1:
-            raise APIException(400, "20017", "Scale questions must start at 1")
-        if question.scale_end not in {3, 5, 7, 9}:
-            raise APIException(400, "20018", "Scale size must be 3, 5, 7, or 9")
+        if question.scale_begin not in SCALE_STARTS:
+            raise APIException(400, "20017", "Scale questions must start at 0 or 1")
+        if question.scale_end not in SCALE_ENDS:
+            raise APIException(400, "20018", "Scale questions must end between 2 and 10")
+    else:
+        question.scale_begin_label = None
+        question.scale_end_label = None
     if question.question_type != QuestionType.CQ:
         for option in question.options:
             option.is_delete = True

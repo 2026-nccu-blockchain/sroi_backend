@@ -604,6 +604,8 @@ class Question(Base):
     position = Column(Integer, nullable=False, default=0)
     scale_begin = Column(Integer)
     scale_end = Column(Integer)
+    scale_begin_label = Column(String(255))
+    scale_end_label = Column(String(255))
     legacy_options = Column("options", ARRAY(String(255)))
     is_multiple = Column(Boolean, nullable=False, default=False)
     pre_id = Column(String(36))
