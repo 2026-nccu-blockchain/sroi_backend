@@ -172,7 +172,7 @@ def create_proxy(
     db: Session = Depends(get_db),
     payload: dict = Depends(return_payload),
 ):
-    month = data.default_exchange_rate_month if data.currency != "TWD" else None
+    month = data.default_exchange_rate_month
     item = FinancialProxy(
         created_by=str(payload["user_id"]),
         name=data.name,
@@ -200,12 +200,11 @@ def update_proxy(
     if item.review_status != "rejected":
         raise HTTPException(status_code=409, detail="只有退回的申請可以修改後重新送審")
     currency = data.currency if "currency" in data.model_fields_set else item.currency
-    if currency == "TWD":
-        month = None
-    elif "default_exchange_rate_month" in data.model_fields_set:
-        month = data.default_exchange_rate_month
-    else:
-        month = item.default_exchange_rate_month if currency == item.currency else None
+    month = data.default_exchange_rate_month
+    if currency == item.currency and (
+        "default_exchange_rate_month" not in data.model_fields_set or (currency == "TWD" and month is None)
+    ):
+        month = item.default_exchange_rate_month
     if currency != item.currency or month != item.default_exchange_rate_month or item.default_exchange_rate is None:
         item.default_exchange_rate = _proposal_monthly_rate(currency, month)
     item.default_exchange_rate_month = month

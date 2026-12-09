@@ -394,7 +394,7 @@ class ProjectCost(Base):
     __tablename__ = "project_costs"
     __table_args__ = (
         CheckConstraint(
-            "(currency = 'TWD' AND exchange_rate_month IS NULL AND exchange_rate IS NULL) OR "
+            "(currency = 'TWD' AND exchange_rate IS NULL) OR "
             "(currency <> 'TWD' AND exchange_rate_month IS NOT NULL AND exchange_rate IS NOT NULL AND exchange_rate > 0)",
             name="ck_project_costs_exchange_rate",
         ),
