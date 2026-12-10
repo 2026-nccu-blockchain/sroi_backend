@@ -61,7 +61,7 @@ class Account(Base):
     organization = Column(String(255), nullable=True)  # 校外人士的所屬單位
     valid_until = Column(DateTime(timezone=True), nullable=True)  # 校外帳號到期時間；到期後不能登入，管理員可延長
     hash_password = Column(String(255), nullable=False)
-    name = Column(String(20), nullable=False)
+    name = Column(String(255), nullable=False)
     role = Column(SQLEnum(Role), nullable=False)
     # 學生下次要做在學驗證的民國年：當年 9/1 起要驗證、10/1 截止；通過後加 1。非學生是 None
     verify_due_year = Column(Integer, nullable=True)
