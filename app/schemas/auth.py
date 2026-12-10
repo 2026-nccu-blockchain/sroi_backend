@@ -46,7 +46,7 @@ class ResetPasswordRequest(BaseModel):
 # 校外人士點邀請連結後設定姓名與密碼
 class AcceptInvitationRequest(BaseModel):
     token: str
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     password: str
 
 class ChangePasswordRequest(BaseModel):
