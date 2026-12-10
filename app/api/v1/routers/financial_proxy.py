@@ -91,7 +91,7 @@ def _proposal_monthly_rate(currency: str, month: str | None) -> Decimal | None:
         return None
     rate_date = completed_month_end_date(month)
     if rate_date is None:
-        raise HTTPException(status_code=400, detail="外幣代理變數需要選擇匯率年月")
+        raise HTTPException(status_code=400, detail="外幣代理變數需要選擇資料年月")
     return require_monthly_rate(currency, rate_date)
 
 
