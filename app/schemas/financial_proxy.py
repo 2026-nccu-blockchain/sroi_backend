@@ -17,7 +17,9 @@ class FinancialProxyFields(BaseModel):
     value: Decimal = Field(max_digits=18, decimal_places=4)
     currency: ProxyCurrency = "TWD"
     note: str = ""
-    default_exchange_rate_month: ExchangeRateMonth | None = None
+    default_exchange_rate_month: ExchangeRateMonth | None = Field(
+        default=None, description="資料年月。外幣代理變數預設使用該月的平均匯率。"
+    )
 
 
 class FinancialProxyCreate(FinancialProxyFields):

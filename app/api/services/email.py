@@ -21,7 +21,12 @@ TAIPEI = timezone(timedelta(hours=8))
 def render_email_template(name: str, **params) -> str:
     """讀取信件模板並填入參數；頁尾版權年份自動使用寄信當下的年份"""
     template = Template((EMAIL_TEMPLATE_DIR / name).read_text(encoding="utf-8"))
-    return template.substitute(copyright_year=datetime.now(TAIPEI).year, **params)
+    frontend_url = get_settings().frontend_base_url.rstrip("/")
+    return template.substitute(
+        copyright_year=datetime.now(TAIPEI).year,
+        brand_logo_url=escape(f"{frontend_url}/nccu-logo.png", quote=True),
+        **params,
+    )
 
 
 def _create_brevo_client() -> sib_api_v3_sdk.TransactionalEmailsApi:
