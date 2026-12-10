@@ -585,12 +585,13 @@ def _replace_costs(project: Project, stakeholder: ProjectStakeholder, items: lis
         currency = (
             cost.currency if cost.cost_id and "currency" not in item.model_fields_set else item.currency
         )
-        month = None
+        month = item.exchange_rate_month
+        if currency == cost.currency and (
+            "exchange_rate_month" not in item.model_fields_set or (currency == "TWD" and month is None)
+        ):
+            month = cost.exchange_rate_month
         rate = None
         if currency != "TWD":
-            month = item.exchange_rate_month
-            if currency == cost.currency and "exchange_rate_month" not in item.model_fields_set:
-                month = cost.exchange_rate_month
             rate_date = completed_month_end_date(month)
             if rate_date is None:
                 raise APIException(400, "30024", "外幣成本需要選擇匯率年月")

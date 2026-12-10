@@ -394,7 +394,7 @@ class ProjectCost(Base):
     __tablename__ = "project_costs"
     __table_args__ = (
         CheckConstraint(
-            "(currency = 'TWD' AND exchange_rate_month IS NULL AND exchange_rate IS NULL) OR "
+            "(currency = 'TWD' AND exchange_rate IS NULL) OR "
             "(currency <> 'TWD' AND exchange_rate_month IS NOT NULL AND exchange_rate IS NOT NULL AND exchange_rate > 0)",
             name="ck_project_costs_exchange_rate",
         ),
@@ -604,6 +604,8 @@ class Question(Base):
     position = Column(Integer, nullable=False, default=0)
     scale_begin = Column(Integer)
     scale_end = Column(Integer)
+    scale_begin_label = Column(String(255))
+    scale_end_label = Column(String(255))
     legacy_options = Column("options", ARRAY(String(255)))
     is_multiple = Column(Boolean, nullable=False, default=False)
     pre_id = Column(String(36))
