@@ -4,7 +4,7 @@ from app.db.session import get_db
 from app.models.model import GroupRole, GroupStatus, Account, EnrollmentStatus, EnrollmentVerification, Group, GroupAccount
 from app.core.exceptions import APIException
 from app.schemas.common import APIResponse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from app.core.deps import require_enrollment_access, verify_token, return_payload
 from app.api.services.enrollment import UPLOADABLE_STATES, enrollment_state, serialize_enrollment
 from app.api.services.external_accounts import account_extra, is_external_expired

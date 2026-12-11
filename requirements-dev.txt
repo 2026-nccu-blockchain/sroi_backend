@@ -1,4 +1,4 @@
 -r requirements.txt
 
-httpx2
+httpx
 pytest

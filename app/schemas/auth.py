@@ -1,5 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
-from datetime import datetime
+from pydantic import BaseModel, StringConstraints, model_validator
 from typing import Annotated, Optional
 
 

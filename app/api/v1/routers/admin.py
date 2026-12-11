@@ -46,7 +46,6 @@ from app.core.jwt import create_invite_token
 import logging
 
 logger = logging.getLogger(__name__)
-import re
 
 router = APIRouter()
 

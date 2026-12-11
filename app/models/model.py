@@ -4,7 +4,6 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.db.base import Base
 from enum import Enum
-from typing import Optional
 import uuid
 import bcrypt
 import re

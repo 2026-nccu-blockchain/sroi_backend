@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import secrets
 
-from fastapi import APIRouter, Depends, status, Request
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import Response
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError

@@ -1,5 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, StringConstraints
-from datetime import datetime
+from pydantic import BaseModel, Field, StringConstraints
 from typing import Annotated, Optional
 
 class ExternalInviteRequest(BaseModel):
