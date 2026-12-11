@@ -1,22 +1,28 @@
 import io
 import shutil
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from typing import Literal, Optional
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, literal
-from sqlalchemy.orm import Session, selectinload, with_loader_criteria
-from sqlalchemy import and_, case, exists, func, or_
+from sqlalchemy import and_, case, func, literal, or_
 from sqlalchemy.orm import Session, aliased, selectinload, with_loader_criteria
 from starlette.concurrency import run_in_threadpool
 
-from app.api.services.exchange_rates import get_exchange_rates, month_end_date
+from app.api.services.exchange_rates import (
+    ExchangeRate,
+    TWD_RATE,
+    completed_month_end_date,
+    get_exchange_rates,
+    month_end_date,
+    require_monthly_rate,
+)
 from app.api.services.form_drafts import add_stakeholder_form
 from app.api.services.interview_files import (
     INTERVIEW_UPLOAD_DIR,
@@ -46,7 +52,6 @@ from app.models.model import (
     Form,
     FormResponse,
     FinancialProxy,
-    FormStatus,
     Group,
     GroupRole,
     Page,
@@ -133,6 +138,16 @@ def _decimal(value: object, default: str = "0") -> Decimal:
     if value is None:
         return Decimal(default)
     return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
+def _total_cost_twd(costs: Iterable[ProjectCost]) -> Decimal:
+    with localcontext() as ctx:
+        ctx.prec = 80
+        total = sum(
+            (_decimal(cost.price) * cost.quantity * _decimal(cost.exchange_rate, "1") for cost in costs),
+            Decimal("0"),
+        )
+        return total.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
 
 
 def _outcome_value(
@@ -308,14 +323,10 @@ def _serialize_stakeholder_sroi(
             ProjectOutcomeValuation.is_delete.is_(False),
         ).all()
     }
-    input_cost = sum(
-        (
-            _decimal(cost.price) * cost.quantity
-            for cost in project.costs
-            if not cost.is_delete and cost.stakeholder_id == stakeholder.stakeholder_id
-        ),
-        Decimal("0"),
-    ).quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
+    input_cost = _total_cost_twd(
+        cost for cost in project.costs
+        if not cost.is_delete and cost.stakeholder_id == stakeholder.stakeholder_id
+    )
     linked_form_ids = {
         form_id for form_id in (stakeholder.pre_form_id, stakeholder.post_form_id) if form_id
     }
@@ -337,24 +348,37 @@ def _serialize_stakeholder_sroi(
     currencies_by_date: dict[date | None, set[str]] = defaultdict(set)
     proxies_by_outcome: dict[str, FinancialProxy] = {}
     dates_by_outcome: dict[str, date | None] = {}
+    stored_rates: dict[str, ExchangeRate] = {}
     for outcome_id, valuation in valuations.items():
         proxy = valuation.financial_proxy
         if proxy is None or proxy.is_delete or proxy.review_status != "approved":
             continue
-        rate_date = month_end_date(valuation.exchange_rate_month)
-        currencies_by_date[rate_date].add(proxy.currency)
         proxies_by_outcome[outcome_id] = proxy
+        month = (valuation.exchange_rate_month or proxy.default_exchange_rate_month) if proxy.currency != "TWD" else None
+        rate_date = month_end_date(month)
         dates_by_outcome[outcome_id] = rate_date
+        if proxy.currency == "TWD":
+            stored_rates[outcome_id] = TWD_RATE
+        elif valuation.exchange_rate is not None and month:
+            stored_rates[outcome_id] = ExchangeRate(valuation.exchange_rate, rate_date)
+        elif proxy.default_exchange_rate is not None and month == proxy.default_exchange_rate_month:
+            stored_rates[outcome_id] = ExchangeRate(proxy.default_exchange_rate, rate_date)
+        elif rate_date is not None:
+            currencies_by_date[rate_date].add(proxy.currency)
     rates_by_date = {
         rate_date: get_exchange_rates(currencies, rate_date)
         for rate_date, currencies in currencies_by_date.items()
     }
 
     for outcome in stakeholder_outcomes:
-        valuation = valuations.get(outcome.outcome_id)
-        proxy = proxies_by_outcome.get(outcome.outcome_id)
-        exchange = rates_by_date[dates_by_outcome[outcome.outcome_id]].get(proxy.currency) if proxy else None
-        financial_proxy_value = proxy.value * exchange.rate_to_twd if proxy and exchange else None
+        outcome_id = outcome.outcome_id
+        valuation = valuations.get(outcome_id)
+        proxy = proxies_by_outcome.get(outcome_id)
+        rate_date = dates_by_outcome.get(outcome_id)
+        exchange = stored_rates.get(outcome_id)
+        if exchange is None and proxy and rate_date is not None:
+            exchange = rates_by_date[rate_date].get(proxy.currency)
+        financial_proxy_value = exchange.convert_to_twd(proxy.value) if proxy and exchange else None
         deadweight_rate = _decimal(valuation.deadweight_rate if valuation else None)
         attribution_rate = _decimal(valuation.attribution_rate if valuation else None)
         displacement_rate = _decimal(valuation.displacement_rate if valuation else None)
@@ -395,7 +419,7 @@ def _serialize_stakeholder_sroi(
             "financial_proxy_value": financial_proxy_value,
             "financial_proxy_amount": proxy.value if proxy else None,
             "financial_proxy_currency": proxy.currency if proxy else None,
-            "exchange_rate_month": valuation.exchange_rate_month if valuation else None,
+            "exchange_rate_month": rate_date.strftime("%Y-%m") if rate_date else None,
             "exchange_rate": exchange.rate_to_twd if exchange else None,
             "exchange_rate_date": exchange.date if exchange else None,
             "deadweight_rate": deadweight_rate,
@@ -477,13 +501,8 @@ def _active_costs(db: Session, project_id: str) -> list[ProjectCost]:
 
 
 def _sync_actual_input_cost(db: Session, project: Project) -> None:
-    """總成本由成本明細（金額 × 個數）加總，存回 actual_input_cost 讓 SROI 計算沿用。"""
     db.flush()
-    total = sum(
-        (_decimal(cost.price) * cost.quantity for cost in _active_costs(db, project.project_id)),
-        Decimal("0"),
-    )
-    project.actual_input_cost = total.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
+    project.actual_input_cost = _total_cost_twd(_active_costs(db, project.project_id))
 
 
 def _serialize_costs(db: Session, project: Project) -> dict:
@@ -557,9 +576,28 @@ def _replace_costs(project: Project, stakeholder: ProjectStakeholder, items: lis
         if cost is None:
             cost = ProjectCost()
             project.costs.append(cost)
+        currency = (
+            cost.currency if cost.cost_id and "currency" not in item.model_fields_set else item.currency
+        )
+        month = item.exchange_rate_month
+        if currency == cost.currency and (
+            "exchange_rate_month" not in item.model_fields_set or (currency == "TWD" and month is None)
+        ):
+            month = cost.exchange_rate_month
+        rate = None
+        if currency != "TWD":
+            rate_date = completed_month_end_date(month)
+            if rate_date is None:
+                raise APIException(400, "30024", "外幣成本需要選擇匯率年月")
+            rate = cost.exchange_rate if currency == cost.currency and month == cost.exchange_rate_month else None
+            if rate is None:
+                rate = require_monthly_rate(currency, rate_date)
         cost.stakeholder = stakeholder
         cost.name = item.name.strip()
         cost.price = item.price
+        cost.currency = currency
+        cost.exchange_rate_month = month
+        cost.exchange_rate = rate
         cost.quantity = item.quantity
         cost.funding_source = item.funding_source.strip()
         cost.position = position
@@ -759,6 +797,11 @@ def list_reviewing_projects(
 
 
 PROJECT_PHASES = ("not_started", "in_progress", "pending_close", "closed", "reviewing", "published")
+ProjectPhaseName = Literal["not_started", "in_progress", "pending_close", "closed", "reviewing", "published"]
+
+TAIPEI = timezone(timedelta(hours=8))
+# 所屬單位下拉選單最多回傳幾個
+ORGANIZATION_OPTION_LIMIT = 100
 
 
 def _phase_expr():
@@ -779,18 +822,46 @@ def _escape_like(keyword: str) -> str:
     return keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _contains(column, keyword: str):
+    return column.ilike(f"%{_escape_like(keyword)}%", escape="!")
+
+
+def _month_start(month: str) -> datetime:
+    """"YYYY-MM" -> 該月 1 日 00:00（台灣時間）"""
+    year, mon = map(int, month.split("-"))
+    return datetime(year, mon, 1, tzinfo=TAIPEI)
+
+
+def _next_month_start(month: str) -> datetime:
+    """"YYYY-MM" -> 下個月 1 日 00:00（台灣時間），當作該月的結束（不含）"""
+    year, mon = map(int, month.split("-"))
+    return datetime(year + mon // 12, mon % 12 + 1, 1, tzinfo=TAIPEI)
+
+
 # 同樣要放在 /{project_id} 之前
 @router.get("/all", response_model=AdminProjectPage)
 def list_all_projects(
     scope: Literal["all", "personal", "group"] = "all",
-    phase: Literal["all", "not_started", "in_progress", "pending_close", "closed", "reviewing", "published"] = "all",
-    q: str = Query(default="", max_length=100),
+    # 可以帶多個：?phase=in_progress&phase=closed；不帶就是全部狀態
+    phase: list[ProjectPhaseName] = Query(default=[]),
+    name: str = Query(default="", max_length=100),
+    organization: str = Query(default="", max_length=100),
+    owner: str = Query(default="", max_length=100),
+    begin_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    end_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    active_from: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    active_to: Optional[str] = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     payload: dict = Depends(return_payload),
 ) -> dict:
-    """管理員：所有人的個人專案與所有群組專案；篩選、搜尋、計數、分頁都在資料庫做。"""
+    """管理員：所有人的個人專案與所有群組專案；篩選、搜尋、計數、分頁都在資料庫做。
+
+    時間以台灣時間的月份判斷，含當月（和前端 matchesProjectFilters 相同規則），三個條件分開判斷、符合任一個就算：
+    begin_from 是開始月份在當月之後；end_to 是結束月份在當月之前；
+    active_from、active_to 是專案期間和這段月份有重疊，只給一邊就是另一邊不限。
+    """
     user_id = _user_id(payload)
     if not is_admin(db, user_id):
         raise APIException(403, "10008", "permission denied")
@@ -798,30 +869,47 @@ def list_all_projects(
     creator = aliased(Account)
     phase_col = _phase_expr()
     is_group = Project.group_id.isnot(None)
-    keyword = q.strip()
+    phases = sorted(set(phase))
+    name, organization, owner = name.strip(), organization.strip(), owner.strip()
 
-    # 共用的 FROM + 基本條件：未刪除 + 搜尋（名稱、單位、建立者、群組名）
+    # 管理員看得到的專案：未刪除；群組草稿只有建立者看得到，管理員也看不到
+    visible = (
+        Project.is_delete.is_(False),
+        or_(Project.is_draft.is_(False), Project.created_by == user_id),
+    )
+
+    # 共用的 FROM + 看得到的專案 + 搜尋條件（狀態、個人／群組另外處理，才算得出各分類的數量）
     def base(*columns):
         query = db.query(*columns).select_from(Project).outerjoin(
             creator, creator.user_id == Project.created_by
         ).outerjoin(
             Group, Group.group_id == Project.group_id
-        ).filter(
-            Project.is_delete.is_(False),
-            # 群組草稿只有建立者看得到，管理員也看不到
-            or_(Project.is_draft.is_(False), Project.created_by == user_id),
-        )
-        if keyword:
-            pattern = f"%{_escape_like(keyword)}%"
-            query = query.filter(or_(
-                Project.name.ilike(pattern, escape="!"),
-                Project.organization.ilike(pattern, escape="!"),
-                creator.name.ilike(pattern, escape="!"),
-                Group.title.ilike(pattern, escape="!"),
-            ))
+        ).filter(*visible)
+        if name:
+            query = query.filter(_contains(Project.name, name))
+        if organization:
+            query = query.filter(_contains(Project.organization, organization))
+        if owner:
+            # 擁有者：個人專案看建立者姓名，群組專案看群組名稱或建立者姓名
+            query = query.filter(or_(_contains(creator.name, owner), _contains(Group.title, owner)))
+        date_conditions = []
+        if begin_from:
+            date_conditions.append(Project.begin >= _month_start(begin_from))
+        if end_to:
+            date_conditions.append(Project.end < _next_month_start(end_to))
+        # 期間有重疊：結束不早於 active_from、開始不晚於 active_to
+        active = []
+        if active_from:
+            active.append(Project.end >= _month_start(active_from))
+        if active_to:
+            active.append(Project.begin < _next_month_start(active_to))
+        if active:
+            date_conditions.append(and_(*active))
+        if date_conditions:
+            query = query.filter(or_(*date_conditions))
         return query
 
-    # 一次拿到 (個人/群組) × 狀態 的數量，兩層分頁的數字都從這裡算
+    # 一次拿到 (個人/群組) × 狀態 的數量
     # 先包成子查詢再 GROUP BY，避免 CASE 裡的字串參數在 SELECT 和 GROUP BY 被當成不同運算式
     counted = base(is_group.label("is_group"), phase_col.label("phase")).subquery()
     scope_counts = {"all": 0, "personal": 0, "group": 0}
@@ -836,11 +924,6 @@ def list_all_projects(
             phase_counts["all"] += count
             phase_counts[phase_value] += count
 
-    has_published_form = exists().where(
-        Form.project_id == Project.project_id,
-        Form.is_delete.is_(False),
-        Form.status == FormStatus.PUBLISHED,
-    )
     items_query = base(
         Project.project_id,
         Project.owner_id,
@@ -855,14 +938,13 @@ def list_all_projects(
         Project.published_at,
         creator.name.label("creator_name"),
         Group.title.label("group_title"),
-        has_published_form.label("has_published_form"),
     )
     if scope == "personal":
         items_query = items_query.filter(Project.group_id.is_(None))
     elif scope == "group":
         items_query = items_query.filter(Project.group_id.isnot(None))
-    if phase != "all":
-        items_query = items_query.filter(phase_col == phase)
+    if phases:
+        items_query = items_query.filter(phase_col.in_(phases))
 
     rows = items_query.order_by(
         Project.update_time.desc().nullslast(),
@@ -871,13 +953,26 @@ def list_all_projects(
         Project.project_id,
     ).offset((page - 1) * page_size).limit(page_size).all()
 
+    # 所屬單位下拉選單：所有看得到的專案（不受搜尋條件影響），專案數多的排前面
+    organization_count = func.count(Project.project_id)
+    organizations = [
+        {"value": value, "count": count}
+        for value, count in db.query(Project.organization, organization_count)
+        .filter(*visible, Project.organization.isnot(None), Project.organization != "")
+        .group_by(Project.organization)
+        .order_by(organization_count.desc(), Project.organization)
+        .limit(ORGANIZATION_OPTION_LIMIT)
+        .all()
+    ]
+
     return {
         "items": [AdminProjectListItem.model_validate(dict(row._mapping)) for row in rows],
-        "total": phase_counts[phase],
+        "total": sum(phase_counts[key] for key in phases) if phases else phase_counts["all"],
         "page": page,
         "page_size": page_size,
         "scope_counts": scope_counts,
         "phase_counts": phase_counts,
+        "organizations": organizations,
     }
 
 
@@ -1017,9 +1112,6 @@ def save_stakeholder_sroi(
     }
     if set(proxies) != proxy_ids:
         raise APIException(400, "30013", "只能選擇已通過審核的財務代理變數")
-    for month in {item.exchange_rate_month for item in data.outcomes if item.exchange_rate_month is not None}:
-        month_end_date(month)
-
     existing_valuations = {
         valuation.outcome_id: valuation
         for valuation in db.query(ProjectOutcomeValuation).filter(
@@ -1039,10 +1131,24 @@ def save_stakeholder_sroi(
             db.add(valuation)
             db.flush()
         proxy = proxies.get(item.financial_proxy_id)
+        month = None
+        rate = None
+        if proxy and proxy.currency != "TWD":
+            same_proxy = item.financial_proxy_id == valuation.financial_proxy_id
+            month = item.exchange_rate_month
+            if same_proxy and "exchange_rate_month" not in item.model_fields_set:
+                month = valuation.exchange_rate_month
+            month = month or proxy.default_exchange_rate_month
+            rate_date = completed_month_end_date(month)
+            if same_proxy and month == valuation.exchange_rate_month:
+                rate = valuation.exchange_rate
+            if rate is None and month == proxy.default_exchange_rate_month:
+                rate = proxy.default_exchange_rate
+            if rate is None and rate_date is not None:
+                rate = require_monthly_rate(proxy.currency, rate_date)
         valuation.financial_proxy_id = item.financial_proxy_id
-        if "exchange_rate_month" in item.model_fields_set:
-            valuation.exchange_rate_month = item.exchange_rate_month
-        # 保留儲存時的原幣金額；計算時以代理變數現值及最新匯率換算。
+        valuation.exchange_rate_month = month
+        valuation.exchange_rate = rate
         valuation.financial_proxy_value = proxy.value if proxy else Decimal("0")
         valuation.deadweight_rate = item.deadweight_rate
         valuation.attribution_rate = item.attribution_rate

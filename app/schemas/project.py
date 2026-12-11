@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.model import FormStatus, GroupRole
-from app.schemas.financial_proxy import ExchangeRateMonth
+from app.schemas.financial_proxy import ExchangeRateMonth, ProxyCurrency
 
 
 DEFAULT_PROJECT_NAME = "未命名的專案"
@@ -24,6 +24,8 @@ class CostInput(BaseModel):
     cost_id: Optional[str] = None
     name: str = Field(min_length=1, max_length=255)
     price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=14, decimal_places=2)
+    currency: ProxyCurrency = "TWD"
+    exchange_rate_month: ExchangeRateMonth | None = None
     quantity: int = Field(default=1, ge=1)
     funding_source: str = Field(default="", max_length=255)
 
@@ -70,6 +72,9 @@ class CostRead(ORMModel):
     stakeholder_id: Optional[str]
     name: str
     price: Decimal
+    currency: ProxyCurrency
+    exchange_rate_month: ExchangeRateMonth | None
+    exchange_rate: Decimal | None
     quantity: int
     funding_source: str
     position: int
@@ -211,8 +216,11 @@ class AdminProjectListItem(BaseModel):
     published_at: Optional[datetime] = None
     creator_name: Optional[str] = None
     group_title: Optional[str] = None
-    # 取代整包 forms，只為了顯示「已發布／草稿」
-    has_published_form: bool = False
+
+
+class OrganizationOption(BaseModel):
+    value: str
+    count: int
 
 
 class AdminProjectPage(BaseModel):
@@ -224,6 +232,8 @@ class AdminProjectPage(BaseModel):
     scope_counts: dict[str, int]
     # 目前 scope 底下各狀態的數量：{"all": n, "not_started": n, ...}
     phase_counts: dict[str, int]
+    # 所屬單位下拉選單，專案數多的排前面
+    organizations: list[OrganizationOption]
 
 
 class OutcomeValuationInput(BaseModel):

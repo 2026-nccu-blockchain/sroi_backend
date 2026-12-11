@@ -1,9 +1,15 @@
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator, model_validator
 
+from app.api.services.form_sharing import public_form_url
+from app.core.config import get_settings
 from app.models.model import FormStatus, QuestionType, ResponseStatus
+
+
+SCALE_STARTS = (0, 1)
+SCALE_ENDS = range(2, 11)
 
 
 class ORMModel(BaseModel):
@@ -28,25 +34,27 @@ class QuestionCreate(BaseModel):
     question_type: QuestionType
     title: Optional[str] = Field(default=None, max_length=255)
     content: str = ""
-    is_required: bool = False
     position: int = Field(default=0, ge=0)
     scale_begin: Optional[int] = None
     scale_end: Optional[int] = None
+    scale_begin_label: Optional[str] = Field(default=None, max_length=255)
+    scale_end_label: Optional[str] = Field(default=None, max_length=255)
     is_multiple: bool = False
     jump_rules: list[dict[str, str]] = Field(default_factory=list)
     options: list[QuestionOptionCreate] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_question_settings(self):
-        if self.question_type == QuestionType.DS:
-            self.is_required = False
         if self.question_type == QuestionType.SC:
             if self.scale_begin is None or self.scale_end is None:
                 raise ValueError("量表題必須提供 scale_begin 與 scale_end")
-            if self.scale_begin != 1:
-                raise ValueError("量表題必須從 1 開始")
-            if self.scale_end not in {3, 5, 7, 9}:
-                raise ValueError("量表選項數只能是 3、5、7 或 9")
+            if self.scale_begin not in SCALE_STARTS:
+                raise ValueError("量表最低分只能是 0 或 1")
+            if self.scale_end not in SCALE_ENDS:
+                raise ValueError("量表最高分必須介於 2 到 10")
+        else:
+            self.scale_begin_label = None
+            self.scale_end_label = None
         if self.question_type == QuestionType.CQ and len(self.options) < 1:
             raise ValueError("選擇題至少需要一個選項")
         if self.question_type != QuestionType.CQ:
@@ -59,10 +67,11 @@ class QuestionUpdate(BaseModel):
     question_type: Optional[QuestionType] = None
     title: Optional[str] = Field(default=None, max_length=255)
     content: Optional[str] = None
-    is_required: Optional[bool] = None
     position: Optional[int] = Field(default=None, ge=0)
     scale_begin: Optional[int] = None
     scale_end: Optional[int] = None
+    scale_begin_label: Optional[str] = Field(default=None, max_length=255)
+    scale_end_label: Optional[str] = Field(default=None, max_length=255)
     is_multiple: Optional[bool] = None
     jump_rules: Optional[list[dict[str, str]]] = None
     options: Optional[list[QuestionOptionCreate]] = None
@@ -78,6 +87,8 @@ class QuestionRead(ORMModel):
     position: int
     scale_begin: Optional[int]
     scale_end: Optional[int]
+    scale_begin_label: Optional[str] = None
+    scale_end_label: Optional[str] = None
     is_multiple: bool
     is_temp: bool
     pre_id: Optional[str]
@@ -156,7 +167,6 @@ class ConsentUpdate(BaseModel):
     contact_name: str = Field(default="", max_length=255)
     contact_email: str = Field(default="", max_length=255)
     contact_phone: str = Field(default="", max_length=100)
-    requires_guardian: bool = True
     secondary_use_enabled: bool = True
 
 
@@ -172,7 +182,6 @@ class ConsentRead(ORMModel):
     contact_name: str
     contact_email: str
     contact_phone: str
-    requires_guardian: bool
     secondary_use_enabled: bool
     published_at: Optional[datetime]
 
@@ -191,6 +200,21 @@ class FormRead(ORMModel):
     update_time: Optional[datetime]
     pages: list[PageRead] = Field(default_factory=list)
     consent: Optional[ConsentRead] = Field(default=None, validation_alias="draft_consent")
+
+    @computed_field
+    @property
+    def public_url(self) -> str | None:
+        if self.status == FormStatus.PUBLISHED.value and self.public_token:
+            return public_form_url(self.public_token)
+        return None
+
+    @computed_field
+    @property
+    def qr_code_url(self) -> str | None:
+        if self.status == FormStatus.PUBLISHED.value and self.public_token:
+            prefix = get_settings().api_v1_prefix.rstrip("/")
+            return f"{prefix}/form/public/{self.public_token}/qr-code"
+        return None
 
 
 class PublicFormRead(ORMModel):
@@ -212,13 +236,8 @@ class AnswerInput(BaseModel):
 
 class ConsentSubmission(BaseModel):
     consent_id: str
-    participant_name: str = Field(min_length=1, max_length=255)
     participant_agreed: bool
     secondary_use_agreed: bool = False
-    is_adult: bool
-    guardian_name: Optional[str] = Field(default=None, max_length=255)
-    guardian_relationship: Optional[str] = Field(default=None, max_length=100)
-    guardian_agreed: Optional[bool] = None
 
 
 class FormResponseCreate(BaseModel):
@@ -247,13 +266,8 @@ class AnswerRead(ORMModel):
 class ConsentRecordRead(ORMModel):
     consent_record_id: str
     consent_id: str
-    participant_name: str
     participant_agreed: bool
     secondary_use_agreed: bool
-    is_adult: bool
-    guardian_name: Optional[str]
-    guardian_relationship: Optional[str]
-    guardian_agreed: Optional[bool]
     consented_at: datetime
 
 

@@ -3,49 +3,47 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light only">
     <title>請完成政大學生身分認證</title>
   </head>
-  <body style="margin:0;background:#ffffff;color:#241b29;font-family:Arial,'Noto Sans TC',sans-serif;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#ffffff;padding:32px 16px;">
+  <body style="margin:0;padding:0;background:#faf6ec;color:#232e27;font-family:Arial,Helvetica,'PingFang TC','Microsoft JhengHei',sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#faf6ec">
       <tr>
-        <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background:#ffffff;border:1px solid #e3d9e8;">
+        <td align="center" style="padding:32px 12px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#fffefb" style="max-width:540px;border:1px solid #c9d3c7;border-radius:8px;border-collapse:separate;">
             <tr>
-              <td style="padding:24px 32px;background:#ffffff;color:#241b29;border-bottom:1px solid #eee6f1;">
-                <p style="margin:0;color:#765292;font-size:12px;font-weight:700;letter-spacing:2px;">SROI</p>
-                <h1 style="margin:10px 0 0;font-size:24px;line-height:1.4;">政大學生身分認證</h1>
+              <td bgcolor="#4c6958" style="padding:25px 24px 24px;border-radius:7px 7px 0 0;color:#ffffff;">
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 9px;">
+                  <tr>
+                    <td valign="middle"><img src="$brand_logo_url" width="28" height="27" alt="" style="display:block;border:0;"></td>
+                    <td valign="middle" style="padding-left:8px;color:#ffffff;font-size:14px;line-height:1.5;font-weight:700;letter-spacing:0.08em;">政大 SROI</td>
+                  </tr>
+                </table>
+                <h1 style="margin:0;color:#ffffff;font-size:28px;line-height:1.25;font-weight:800;">政大學生身分認證</h1>
               </td>
             </tr>
             <tr>
-              <td style="padding:32px;">
-                <p style="margin:0 0 18px;font-size:16px;line-height:1.8;">你好，$recipient_name：</p>
-                <p style="margin:0 0 18px;font-size:15px;line-height:1.8;color:#554b5a;">
-                  為了確認您的政大學生/教職身分，請點擊下方按鈕前往認證頁面，並依畫面指示完成資料確認。
-                </p>
-                <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:28px 0;">
+              <td style="padding:24px;color:#232e27;font-size:16px;line-height:1.65;">
+                <p style="margin:0 0 12px;">你好，$recipient_name</p>
+                <p style="margin:0 0 20px;">為確認你的政大學生或教職身分，請前往認證頁面並依照畫面指示完成資料確認。</p>
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0">
                   <tr>
-                    <td style="background:#765292;">
-                      <a href="$verification_url" style="display:inline-block;padding:13px 24px;color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;">
-                        前往學生身分認證
-                      </a>
+                    <td bgcolor="#4c6958" style="border-radius:8px;">
+                      <a href="$verification_url" style="display:inline-block;padding:12px 20px;border-radius:8px;color:#ffffff;font-size:16px;line-height:1.5;font-weight:700;text-decoration:none;">前往身分認證</a>
                     </td>
                   </tr>
                 </table>
-                <p style="margin:0 0 8px;font-size:13px;line-height:1.7;color:#756b79;">
-                  若按鈕無法開啟，請複製以下網址到瀏覽器：
+                <p style="margin:18px 0 6px;color:#53645a;font-size:14px;line-height:1.6;">若按鈕無法開啟，請複製下方網址貼到瀏覽器。</p>
+                <p style="margin:0;padding:10px 12px;border-radius:8px;background:#eef1e9;font-size:14px;line-height:1.6;word-break:break-all;">
+                  <a href="$verification_url" style="color:#385746;">$verification_url</a>
                 </p>
-                <p style="margin:0;padding:12px;background:#f7f3f9;font-size:12px;line-height:1.7;word-break:break-all;">
-                  <a href="$verification_url" style="color:#68447f;">$verification_url</a>
-                </p>
-                <p style="margin:24px 0 0;font-size:12px;line-height:1.7;color:#8a808e;">
-                  如果你沒有提出這項認證申請，可以忽略此信件。
-                </p>
+                <p style="margin:14px 0 0;color:#53645a;font-size:14px;line-height:1.6;">如果你沒有提出這項認證申請，可以忽略此信件。</p>
               </td>
             </tr>
             <tr>
-              <td style="padding:18px 32px;border-top:1px solid #eee6f1;color:#8a808e;font-size:11px;line-height:1.6;">
-                <p style="margin:0;">此信件由 SROI 系統自動寄出，請勿直接回覆。</p>
-                <p style="margin:8px 0 0;">&copy; $copyright_year SROI. All rights reserved.</p>
+              <td bgcolor="#faf6ec" style="padding:16px 24px;border-top:1px solid #c9d3c7;border-radius:0 0 7px 7px;color:#53645a;font-size:14px;line-height:1.6;">
+                此信件由政大社會影響力評估平台系統自動寄出，請勿直接回覆。<br>
+                &copy; $copyright_year 政大社會影響力評估平台. All rights reserved.
               </td>
             </tr>
           </table>

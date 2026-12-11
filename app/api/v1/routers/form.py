@@ -1,16 +1,23 @@
 from datetime import datetime, timedelta, timezone
 import secrets
 
-from fastapi import APIRouter, Depends, status, Request
+from fastapi import APIRouter, Depends, status
+from fastapi.responses import Response
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import selectinload, with_loader_criteria
 
 from app.api.services.form_drafts import new_form_consent
+from app.api.services.form_sharing import public_form_url, render_form_qr
 from app.core.deps import return_payload
 from app.core.exceptions import APIException
-from app.core.permissions import accessible_project_filter, require_form_role, require_project_role
+from app.core.permissions import (
+    accessible_project_filter,
+    get_member_project_role,
+    require_form_role,
+    require_project_role,
+)
 from app.db.session import get_db
 from app.models.model import (
     Answer,
@@ -31,6 +38,8 @@ from app.models.model import (
     ResponseStatus,
 )
 from app.schemas.form import (
+    SCALE_ENDS,
+    SCALE_STARTS,
     AnswerRead,
     ConsentRead,
     ConsentRecordRead,
@@ -163,10 +172,12 @@ def _add_question(
         question_type=data.question_type,
         title=data.title,
         content=data.content,
-        is_required=data.is_required,
+        is_required=data.question_type != QuestionType.DS,
         position=data.position,
         scale_begin=data.scale_begin,
         scale_end=data.scale_end,
+        scale_begin_label=data.scale_begin_label,
+        scale_end_label=data.scale_end_label,
         is_multiple=data.is_multiple,
         jump_rules=data.jump_rules,
         is_temp=is_temp,
@@ -225,7 +236,6 @@ def _publish_consent_snapshot(db: Session, form: Form) -> None:
         contact_name=draft.contact_name,
         contact_email=draft.contact_email,
         contact_phone=draft.contact_phone,
-        requires_guardian=draft.requires_guardian,
         secondary_use_enabled=draft.secondary_use_enabled,
         published_at=datetime.now(timezone.utc),
     )
@@ -433,6 +443,28 @@ def get_published_form(public_token: str, db: Session = Depends(get_db)) -> Form
     if form.published_consent is None:
         raise APIException(409, "20038", "This form must be republished with informed consent")
     return form
+
+
+@router.get(
+    "/public/{public_token}/qr-code",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}}},
+)
+def get_public_form_qr(public_token: str, db: Session = Depends(get_db)) -> Response:
+    form = db.query(Form.published_consent_id).filter(
+        Form.public_token == public_token,
+        Form.status == FormStatus.PUBLISHED,
+        Form.is_delete.is_(False),
+    ).first()
+    if form is None:
+        raise APIException(404, "20001", "Published form not found")
+    if form.published_consent_id is None:
+        raise APIException(409, "20038", "This form must be republished with informed consent")
+    return Response(
+        content=render_form_qr(public_form_url(public_token)),
+        media_type="image/png",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.patch("/{form_id}", response_model=FormRead)
@@ -671,15 +703,17 @@ def update_question(
     option_data = changes.pop("options", None)
     for field, value in changes.items():
         setattr(question, field, value)
-    if question.question_type == QuestionType.DS:
-        question.is_required = False
+    question.is_required = question.question_type != QuestionType.DS
     if question.question_type == QuestionType.SC:
         if question.scale_begin is None or question.scale_end is None:
             raise APIException(400, "20016", "Scale question requires scale_begin and scale_end")
-        if question.scale_begin != 1:
-            raise APIException(400, "20017", "Scale questions must start at 1")
-        if question.scale_end not in {3, 5, 7, 9}:
-            raise APIException(400, "20018", "Scale size must be 3, 5, 7, or 9")
+        if question.scale_begin not in SCALE_STARTS:
+            raise APIException(400, "20017", "Scale questions must start at 0 or 1")
+        if question.scale_end not in SCALE_ENDS:
+            raise APIException(400, "20018", "Scale questions must end between 2 and 10")
+    else:
+        question.scale_begin_label = None
+        question.scale_end_label = None
     if question.question_type != QuestionType.CQ:
         for option in question.options:
             option.is_delete = True
@@ -743,16 +777,16 @@ def _has_answer(answer, question: Question) -> bool:
     return False
 
 
-def _serialize_response(response: FormResponse) -> FormResponseRead:
+def _serialize_response(response: FormResponse, *, include_email: bool = True) -> FormResponseRead:
     return FormResponseRead(
         response_id=response.response_id,
         form_id=response.form_id,
-        respondent_email=response.respondent_email,
+        respondent_email=response.respondent_email if include_email else None,
         status=response.status,
         is_duplicate_legacy=response.is_duplicate_legacy,
         started_at=response.started_at,
         submitted_at=response.submitted_at,
-        consent=ConsentRecordRead.model_validate(response.consent_record)
+        consent_record=ConsentRecordRead.model_validate(response.consent_record)
         if response.consent_record is not None
         else None,
         answers=[AnswerRead(
@@ -798,10 +832,7 @@ def submit_response(
     data: FormResponseCreate,
     db: Session = Depends(get_db),
 ) -> FormResponseRead:
-    form = db.query(Form).options(
-        selectinload(Form.questions).selectinload(Question.options),
-        selectinload(Form.published_consent),
-    ).filter(
+    form = _public_form_query(db).filter(
         Form.public_token == public_token,
         Form.status == FormStatus.PUBLISHED,
         Form.is_delete.is_(False),
@@ -817,15 +848,6 @@ def submit_response(
         raise APIException(409, "20039", "Informed consent was updated; please reload the form")
     if not submitted_consent.participant_agreed:
         raise APIException(400, "20040", "Participant consent is required")
-    participant_name = submitted_consent.participant_name.strip()
-    if not participant_name:
-        raise APIException(400, "20041", "Participant signature is required")
-    guardian_name = (submitted_consent.guardian_name or "").strip() or None
-    guardian_relationship = (submitted_consent.guardian_relationship or "").strip() or None
-    if consent.requires_guardian and not submitted_consent.is_adult:
-        if not guardian_name or not guardian_relationship or not submitted_consent.guardian_agreed:
-            raise APIException(400, "20042", "Guardian consent is required for a minor participant")
-
     respondent_email = str(data.respondent_email).strip().lower()
     existing_response = db.query(FormResponse.response_id).filter(
         FormResponse.form_id == form.form_id,
@@ -841,8 +863,9 @@ def submit_response(
 
     questions = {
         question.question_id: question
-        for question in form.questions
-        if not question.is_delete and not question.is_temp and question.question_type != QuestionType.DS
+        for page in form.pages
+        for question in page.questions
+        if question.question_type != QuestionType.DS
     }
     unknown_ids = set(submitted) - set(questions)
     if unknown_ids:
@@ -850,10 +873,8 @@ def submit_response(
 
     for question in questions.values():
         answer = submitted.get(question.question_id)
-        if question.is_required and (answer is None or not _has_answer(answer, question)):
+        if answer is None or not _has_answer(answer, question):
             raise APIException(400, "20012", f"Required question is missing: {question.question_id}")
-        if answer is None:
-            continue
         if question.question_type == QuestionType.SC and answer.number_value is not None:
             if not question.scale_begin <= answer.number_value <= question.scale_end:
                 raise APIException(400, "20013", "Scale answer is outside the allowed range")
@@ -873,20 +894,11 @@ def submit_response(
     response.consent_record = ConsentRecord(
         consent=consent,
         respondent_email=respondent_email,
-        participant_name=participant_name,
         participant_agreed=True,
         secondary_use_agreed=(
             submitted_consent.secondary_use_agreed
             if consent.secondary_use_enabled
             else False
-        ),
-        is_adult=submitted_consent.is_adult,
-        guardian_name=guardian_name,
-        guardian_relationship=guardian_relationship,
-        guardian_agreed=(
-            submitted_consent.guardian_agreed
-            if consent.requires_guardian and not submitted_consent.is_adult
-            else None
         ),
     )
     for question_id, submitted_answer in submitted.items():
@@ -925,7 +937,12 @@ def list_responses(
     db: Session = Depends(get_db),
     payload: dict = Depends(return_payload),
 ) -> list[FormResponseRead]:
-    _get_form(db, form_id, _user_id(payload), GroupRole.VIEWER)
+    user_id = _user_id(payload)
+    form = _get_form(db, form_id, user_id, GroupRole.VIEWER)
+    # Published projects can be viewed by people outside the project.
+    include_email = (
+        form.project is None or get_member_project_role(db, form.project, user_id) is not None
+    )
     responses = db.query(FormResponse).options(
         selectinload(FormResponse.answers).selectinload(Answer.selected_options),
         selectinload(FormResponse.consent_record),
@@ -934,4 +951,4 @@ def list_responses(
         FormResponse.form_id == form_id,
         FormResponse.is_delete.is_(False),
     ).order_by(FormResponse.submitted_at.desc()).all()
-    return [_serialize_response(response) for response in responses]
+    return [_serialize_response(response, include_email=include_email) for response in responses]

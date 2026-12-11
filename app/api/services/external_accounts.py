@@ -5,7 +5,7 @@
 """
 import re
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
 from app.core.exceptions import APIException

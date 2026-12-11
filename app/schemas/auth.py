@@ -1,5 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
-from datetime import datetime
+from pydantic import BaseModel, StringConstraints, model_validator
 from typing import Annotated, Optional
 
 
@@ -30,6 +29,7 @@ class RegisterRequest(BaseModel):
     register_token: str
     password: str
     name: str
+    campus_id: str  # 學號（9 碼）或教職員編號（6 碼）
 
 # 忘記密碼：寄驗證碼 → 驗證碼換 reset_token → 用 reset_token 設定新密碼
 class ForgotPasswordSendCodeRequest(AccountIdentifier):
@@ -45,7 +45,7 @@ class ResetPasswordRequest(BaseModel):
 # 校外人士點邀請連結後設定姓名與密碼
 class AcceptInvitationRequest(BaseModel):
     token: str
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     password: str
 
 class ChangePasswordRequest(BaseModel):

@@ -15,7 +15,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.models.model import Account, EnrollmentStatus, EnrollmentVerification, GroupAccount, GroupRole
+from app.models.model import ACCOUNT_EXTERNAL, Account, EnrollmentStatus, EnrollmentVerification, GroupAccount, GroupRole
 
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,14 @@ ROC_OFFSET = 1911
 DELETE_REASON_ENROLLMENT = "enrollment_expired"
 # 管理員停權：不能登入，也不能用相同的學號（email 前綴）重新註冊
 DELETE_REASON_SUSPENDED = "suspended"
-# 這些原因被刪除的帳號，email 前綴不能再登入或註冊
-DISABLED_REASONS = (DELETE_REASON_ENROLLMENT, DELETE_REASON_SUSPENDED)
+# 校外人士過了使用期限：自動停權，管理員解除停權時要一併延長期限
+DELETE_REASON_EXTERNAL_EXPIRED = "external_expired"
+# 停權（管理員手動或期限到期）：所有使用者列表顯示「停權」，管理員可以解除停權
+SUSPENDED_REASONS = (DELETE_REASON_SUSPENDED, DELETE_REASON_ENROLLMENT, DELETE_REASON_EXTERNAL_EXPIRED)
+# 這些原因被停權的帳號，email 不能再登入或註冊
+DISABLED_REASONS = SUSPENDED_REASONS
+# 管理員刪除：帳號移除，但跟停權不同，之後可以用相同的 email 重新註冊
+DELETE_REASON_DELETED = "deleted"
 MAINTENANCE_INTERVAL_SECONDS = 60 * 60
 
 # 狀態
@@ -176,13 +182,27 @@ def expire_overdue_students(db: Session, now: Optional[datetime] = None) -> int:
         Account.verify_due_year.isnot(None),
         Account.verify_due_year <= now.year - ROC_OFFSET,
     ).all()
-    removed = 0
+    suspended = 0
     for account in candidates:
         state, _ = enrollment_state(db, account, now)
         if state == EXPIRED:
             soft_delete_account(db, account, DELETE_REASON_ENROLLMENT)
-            removed += 1
-    return removed
+            suspended += 1
+    return suspended
+
+
+def suspend_expired_externals(db: Session, now: Optional[datetime] = None) -> int:
+    """停權已過使用期限的校外帳號，回傳停權數量。不 commit"""
+    now = now or now_taipei()
+    expired = db.query(Account).filter(
+        Account.is_delete.is_(False),
+        Account.account_type == ACCOUNT_EXTERNAL,
+        Account.valid_until.isnot(None),
+        Account.valid_until <= now,
+    ).all()
+    for account in expired:
+        soft_delete_account(db, account, DELETE_REASON_EXTERNAL_EXPIRED)
+    return len(expired)
 
 
 def _run_expiry_once() -> int:
@@ -190,9 +210,9 @@ def _run_expiry_once() -> int:
 
     db = SessionLocal()
     try:
-        removed = expire_overdue_students(db)
+        suspended = expire_overdue_students(db) + suspend_expired_externals(db)
         db.commit()
-        return removed
+        return suspended
     except Exception:
         db.rollback()
         raise
@@ -201,12 +221,12 @@ def _run_expiry_once() -> int:
 
 
 async def run_enrollment_maintenance() -> None:
-    """啟動時先跑一次，之後每小時：刪除逾期未完成在學驗證的學生帳號"""
+    """啟動時先跑一次，之後每小時：停權逾期未完成在學驗證的學生、過了使用期限的校外帳號"""
     while True:
         try:
-            removed = await asyncio.to_thread(_run_expiry_once)
-            if removed:
-                logger.info("已刪除 %d 個逾期未完成在學驗證的帳號", removed)
+            suspended = await asyncio.to_thread(_run_expiry_once)
+            if suspended:
+                logger.info("已停權 %d 個期限到期的帳號", suspended)
         except Exception:
             logger.exception("檢查在學驗證到期失敗")
         await asyncio.sleep(MAINTENANCE_INTERVAL_SECONDS)
