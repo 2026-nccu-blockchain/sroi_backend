@@ -1,7 +1,6 @@
 from functools import lru_cache
 
 
-from pydantic import Field
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
@@ -15,7 +14,7 @@ class Settings(BaseSettings):
         api_v1_prefix: Prefix for version 1 API routes.
     """
 
-    app_name: str = "FastAPI Starter"
+    app_name: str = "SROI Backend"
     app_version: str = "0.1.0"
     environment: str = "local"
     sroi_debug: bool = False

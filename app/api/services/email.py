@@ -4,7 +4,6 @@ from html import escape
 from pathlib import Path
 from string import Template
 from typing import Any
-from urllib.parse import urlparse
 
 import sib_api_v3_sdk
 from sib_api_v3_sdk.rest import ApiException
@@ -128,13 +127,13 @@ def send_html_email(
 # 驗證碼信件依用途換文字；模板相同
 VERIFICATION_EMAIL_TEXTS = {
     "register": {
-        "subject": "社會影響力評估平台註冊驗證碼",
+        "subject": "政大社會影響力評估平台註冊驗證碼",
         "heading": "註冊驗證碼",
         "instruction": "請複製下方驗證碼，回到註冊頁面填入以完成 Email 驗證。",
-        "ignore_text": "如果你沒有申請註冊社會影響力評估平台，可以忽略此信件。",
+        "ignore_text": "如果你沒有申請註冊政大社會影響力評估平台，可以忽略此信件。",
     },
     "reset_password": {
-        "subject": "社會影響力評估平台重設密碼驗證碼",
+        "subject": "政大社會影響力評估平台重設密碼驗證碼",
         "heading": "重設密碼驗證碼",
         "instruction": "請複製下方驗證碼，回到忘記密碼頁面填入，即可設定新密碼。",
         "ignore_text": "如果你沒有申請重設密碼，可以忽略此信件，你的密碼不會改變。",
@@ -176,7 +175,7 @@ def send_external_invitation_email(
     return send_html_email(
         recipient_email=recipient_email,
         recipient_name="使用者",
-        subject="社會影響力評估平台帳號邀請",
+        subject="政大社會影響力評估平台帳號邀請",
         html_content=html_content,
     )
 

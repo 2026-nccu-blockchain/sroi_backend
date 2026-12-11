@@ -26,6 +26,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self.clients = defaultdict(dict)
+        self.next_cleanup = datetime.now() + timedelta(seconds=window_seconds)
         # {
         #   ip: {
         #       count: 5,
@@ -36,6 +37,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         client_ip = request.client.host
         now = datetime.now()
+        # 定期清掉已過期的 IP 紀錄，避免 dict 無限長大
+        if now > self.next_cleanup:
+            self.clients = defaultdict(dict, {
+                ip: client for ip, client in self.clients.items() if client["reset_time"] > now
+            })
+            self.next_cleanup = now + timedelta(seconds=self.window_seconds)
         if client_ip not in self.clients:
             self.clients[client_ip] = {
                 "count": 1,
