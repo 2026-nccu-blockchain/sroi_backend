@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
@@ -36,6 +37,15 @@ class Settings(BaseSettings):
     brevo_sender_email: str = ""
     brevo_sender_name: str = "SROI"
     brevo_welcome_template_id: int = 0
+
+    @field_validator("frontend_base_url")
+    @classmethod
+    def _require_scheme(cls, value: str) -> str:
+        """前端網址必須含 http(s)://，否則信件裡的圖片與連結會變成相對路徑而失效"""
+        value = value.strip().rstrip("/")
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("FRONTEND_BASE_URL 必須以 http:// 或 https:// 開頭")
+        return value
 
     class Config:
         env_file = ".env"
